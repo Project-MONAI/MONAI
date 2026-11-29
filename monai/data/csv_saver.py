@@ -34,8 +34,9 @@ class CSVSaver:
     CSV file and can't guarantee the data order in multi-processing situation.
     The saver assumes it is the only writer while active; concurrent external modifications
     to the output file are unsupported.
-    Output files are encoded as UTF-8. Appending to an existing file that is not valid
-    UTF-8 raises a ``ValueError`` instead of mixing encodings.
+    Output files are encoded as UTF-8. Existing files are not validated by default
+    when appending. Set ``validate_existing_utf8=True`` to reject an existing file
+    that is not valid UTF-8 before writing to it.
 
     """
 
@@ -46,6 +47,7 @@ class CSVSaver:
         overwrite: bool = True,
         flush: bool = False,
         delimiter: str = ",",
+        validate_existing_utf8: bool = False,
     ) -> None:
         """
         Args:
@@ -57,6 +59,8 @@ class CSVSaver:
                 default to False.
             delimiter: the delimiter character in the saved file, default to "," as the default output type is `csv`.
                 to be consistent with: https://docs.python.org/3/library/csv.html#csv.Dialect.delimiter.
+            validate_existing_utf8: whether to check that an existing file is valid UTF-8 before appending.
+                default to False to avoid scanning large existing files. This option has no effect when `overwrite=True`.
 
         """
         self.output_dir = Path(output_dir)
@@ -70,6 +74,7 @@ class CSVSaver:
         self._validated_file: tuple[int, ...] | None = None
         self.flush = flush
         self.delimiter = delimiter
+        self.validate_existing_utf8 = validate_existing_utf8
         self._data_index = 0
 
     @staticmethod
@@ -97,13 +102,14 @@ class CSVSaver:
         Write the cached dict to a CSV file.
 
         Raises:
-            ValueError: If appending to an existing file that is not valid UTF-8.
+            ValueError: If `validate_existing_utf8=True` and appending to an existing file
+                that is not valid UTF-8.
                 The existing file is left unchanged and the cache is preserved.
 
         """
         if not self.output_dir.exists():
             self.output_dir.mkdir(parents=True, exist_ok=True)
-        if self._filepath.exists():
+        if self.validate_existing_utf8 and self._filepath.exists():
             self._validate_utf8_file()
         with open(self._filepath, "a", encoding="utf-8") as f:
             for k, v in self._cache_dict.items():
@@ -113,7 +119,8 @@ class CSVSaver:
                 f.write("\n")
         # clear cache content after writing
         self.reset_cache()
-        self._validated_file = self._file_fingerprint(self._filepath.stat())
+        if self.validate_existing_utf8:
+            self._validated_file = self._file_fingerprint(self._filepath.stat())
 
     def save(self, data: torch.Tensor | np.ndarray, meta_data: dict | None = None) -> None:
         """Save data into the cache dictionary. The metadata should have the following key:
@@ -139,8 +146,9 @@ class CSVSaver:
             meta_data: every key-value in the meta_data is corresponding to 1 batch of data.
 
         Raises:
-            ValueError: If ``flush`` is True and appending to an existing file that
-                is not valid UTF-8. The exception is propagated from ``finalize``.
+            ValueError: If ``flush`` is True, ``validate_existing_utf8`` is True, and
+                appending to an existing file that is not valid UTF-8. The exception
+                is propagated from ``finalize``.
 
         """
         for i, data in enumerate(batch_data):  # save a batch of files
