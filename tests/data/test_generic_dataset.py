@@ -14,8 +14,9 @@ from __future__ import annotations
 import pickle
 import typing
 import unittest
-from typing import TypedDict
+from typing import TypedDict, assert_type
 
+import numpy as np
 import torch
 from parameterized import parameterized
 from torch.utils.data import Subset
@@ -79,12 +80,15 @@ class TestGenericDataset(unittest.TestCase):
         data = _make_data()
         dataset: Dataset[MyData] = Dataset[MyData](data=data)
         self.assertIsInstance(dataset, Dataset)
-        item = dataset[1]
+        # `assert_type` is checked by static type checkers, and returns the value as is at runtime
+        item = assert_type(dataset[1], MyData)
         self.assertEqual(item["label"], 1)
-        subset = dataset[1:3]
+        # integer-like indices are accepted
+        self.assertEqual(assert_type(dataset[np.int64(2)], MyData)["label"], 2)
+        subset = assert_type(dataset[1:3], Subset[MyData])
         self.assertIsInstance(subset, Subset)
         self.assertEqual([i["label"] for i in subset], [1, 2])
-        subset = dataset[[0, 3]]
+        subset = assert_type(dataset[[0, 3]], Subset[MyData])
         self.assertIsInstance(subset, Subset)
         self.assertEqual([i["label"] for i in subset], [0, 3])
 
@@ -96,7 +100,8 @@ class TestGenericDataset(unittest.TestCase):
     def test_array_dataset(self):
         dataset: ArrayDataset[MyData] = ArrayDataset[MyData](img=_make_data())
         self.assertIsInstance(dataset, ArrayDataset)
-        self.assertEqual(dataset[1]["label"], 1)
+        self.assertEqual(assert_type(dataset[1], MyData)["label"], 1)
+        self.assertEqual(assert_type(dataset[np.int64(2)], MyData)["label"], 2)
 
     def test_pickle(self):
         # the datasets are pickled to be sent to the workers of a DataLoader

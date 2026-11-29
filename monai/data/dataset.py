@@ -26,7 +26,7 @@ from multiprocessing.managers import ListProxy
 from multiprocessing.pool import ThreadPool
 from pathlib import Path
 from pickle import UnpicklingError
-from typing import IO, TYPE_CHECKING, Any, TypeVar, cast, overload
+from typing import IO, TYPE_CHECKING, Any, SupportsIndex, TypeVar, cast, overload
 
 import numpy as np
 import torch
@@ -110,12 +110,12 @@ class Dataset(_TorchDataset[T_co]):
         return self.transform(data_i)
 
     @overload
-    def __getitem__(self, index: int) -> T_co: ...
+    def __getitem__(self, index: SupportsIndex) -> T_co: ...
 
     @overload
     def __getitem__(self, index: slice | Sequence[int]) -> Subset[T_co]: ...
 
-    def __getitem__(self, index: int | slice | Sequence[int]) -> T_co | Subset[T_co]:
+    def __getitem__(self, index: SupportsIndex | slice | Sequence[int]) -> T_co | Subset[T_co]:
         """
         Returns a `Subset` if `index` is a slice or Sequence, a data item otherwise.
         """
@@ -127,7 +127,8 @@ class Dataset(_TorchDataset[T_co]):
         if isinstance(index, collections.abc.Sequence):
             # dataset[[1, 3, 4]]
             return Subset(dataset=self, indices=index)
-        return self._transform(index)
+        # the index is passed as is, `self.data` accepts integer-like indices such as `numpy.int64`
+        return self._transform(cast(int, index))
 
 
 class DatasetFunc(Dataset[T_co]):
@@ -1419,7 +1420,7 @@ class ArrayDataset(Randomizable, _TorchDataset[T_co]):
     def randomize(self, data: Any | None = None) -> None:
         self._seed = int(self.R.randint(MAX_SEED, dtype="uint32"))
 
-    def __getitem__(self, index: int) -> T_co:
+    def __getitem__(self, index: SupportsIndex) -> T_co:
         self.randomize()
         if isinstance(self.dataset, ZipDataset):
             # set transforms of each zip component
