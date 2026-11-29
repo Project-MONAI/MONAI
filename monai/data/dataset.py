@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import collections.abc
 import math
+import operator
 import shutil
 import sys
 import tempfile
@@ -127,8 +128,8 @@ class Dataset(_TorchDataset[T_co]):
         if isinstance(index, collections.abc.Sequence):
             # dataset[[1, 3, 4]]
             return Subset(dataset=self, indices=index)
-        # the index is passed as is, `self.data` accepts integer-like indices such as `numpy.int64`
-        return self._transform(cast(int, index))
+        # convert integer-like indices such as `numpy.int64` to `int`, the subclasses compute with the index
+        return self._transform(operator.index(index))
 
 
 class DatasetFunc(Dataset[T_co]):

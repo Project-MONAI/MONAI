@@ -97,6 +97,23 @@ class TestGenericDataset(unittest.TestCase):
         self.assertIsInstance(dataset, CacheDataset)
         self.assertEqual(dataset[2]["label"], 2)
 
+    @parameterized.expand(
+        [[CacheDataset, {"hash_as_key": False}], [SmartCacheDataset, {"replace_rate": 0.5, "cache_num": 2}]]
+    )
+    def test_index_protocol(self, cls, kwargs):
+        class Index:
+            """An object that implements only the index protocol."""
+
+            def __init__(self, value: int) -> None:
+                self.value = value
+
+            def __index__(self) -> int:
+                return self.value
+
+        dataset = cls(data=_make_data(), progress=False, **kwargs)
+        for index in (1, np.int64(1), Index(1), torch.tensor(1)):
+            self.assertEqual(dataset[index]["label"], dataset[1]["label"])
+
     def test_array_dataset(self):
         dataset: ArrayDataset[MyData] = ArrayDataset[MyData](img=_make_data())
         self.assertIsInstance(dataset, ArrayDataset)
