@@ -93,6 +93,11 @@ class TestGenericDataset(unittest.TestCase):
         self.assertIsInstance(dataset, CacheDataset)
         self.assertEqual(dataset[2]["label"], 2)
 
+    def test_array_dataset(self):
+        dataset: ArrayDataset[MyData] = ArrayDataset[MyData](img=_make_data())
+        self.assertIsInstance(dataset, ArrayDataset)
+        self.assertEqual(dataset[1]["label"], 1)
+
     def test_pickle(self):
         # the datasets are pickled to be sent to the workers of a DataLoader
         dataset = Dataset[MyData](data=_make_data())

@@ -1409,7 +1409,7 @@ class ArrayDataset(Randomizable, _TorchDataset[T_co]):
         items = [(img, img_transform), (seg, seg_transform), (labels, label_transform)]
         self.set_random_state(seed=get_seed())
         datasets = [Dataset(x[0], x[1]) for x in items if x[0] is not None]
-        self.dataset = datasets[0] if len(datasets) == 1 else ZipDataset(datasets)
+        self.dataset: Dataset[T_co] = datasets[0] if len(datasets) == 1 else ZipDataset(datasets)
 
         self._seed = 0  # transform synchronization seed
 
@@ -1419,7 +1419,7 @@ class ArrayDataset(Randomizable, _TorchDataset[T_co]):
     def randomize(self, data: Any | None = None) -> None:
         self._seed = int(self.R.randint(MAX_SEED, dtype="uint32"))
 
-    def __getitem__(self, index: int):
+    def __getitem__(self, index: int) -> T_co:
         self.randomize()
         if isinstance(self.dataset, ZipDataset):
             # set transforms of each zip component
