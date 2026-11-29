@@ -26,7 +26,7 @@ from multiprocessing.managers import ListProxy
 from multiprocessing.pool import ThreadPool
 from pathlib import Path
 from pickle import UnpicklingError
-from typing import IO, TYPE_CHECKING, Any, cast
+from typing import IO, TYPE_CHECKING, Any, TypeVar, cast, overload
 
 import numpy as np
 import torch
@@ -53,8 +53,10 @@ lmdb, _ = optional_import("lmdb")
 pd, _ = optional_import("pandas")
 kvikio_numpy, _ = optional_import("kvikio.numpy")
 
+T_co = TypeVar("T_co", covariant=True)
 
-class Dataset(_TorchDataset):
+
+class Dataset(_TorchDataset[T_co]):
     """
     A generic dataset with a length property and an optional callable data transform
     when fetching a data sample.
@@ -68,6 +70,19 @@ class Dataset(_TorchDataset):
              'seg': 'label1.nii.gz',      'seg': 'label2.nii.gz',      'seg': 'label3.nii.gz',
              'extra': 123                 'extra': 456                 'extra': 789
          },                           },                           }]
+
+    Like :py:class:`torch.utils.data.Dataset`, this class is generic in the type of a data item,
+    so that the type can be specified in the type hints, for example::
+
+        class MyData(TypedDict):
+            img: torch.Tensor
+            seg: torch.Tensor
+
+        dataset: Dataset[MyData] = Dataset(data=data, transform=transform)
+        item = dataset[0]  # MyData
+        subset = dataset[1:4]  # Subset[MyData]
+
+    The type is not checked at runtime.
     """
 
     def __init__(self, data: Sequence, transform: Sequence[Callable] | Callable | None = None) -> None:
@@ -94,7 +109,13 @@ class Dataset(_TorchDataset):
         data_i = self.data[index]
         return self.transform(data_i)
 
-    def __getitem__(self, index: int | slice | Sequence[int]):
+    @overload
+    def __getitem__(self, index: int) -> T_co: ...
+
+    @overload
+    def __getitem__(self, index: slice | Sequence[int]) -> Subset[T_co]: ...
+
+    def __getitem__(self, index: int | slice | Sequence[int]) -> T_co | Subset[T_co]:
         """
         Returns a `Subset` if `index` is a slice or Sequence, a data item otherwise.
         """
@@ -109,7 +130,7 @@ class Dataset(_TorchDataset):
         return self._transform(index)
 
 
-class DatasetFunc(Dataset):
+class DatasetFunc(Dataset[T_co]):
     """
     Execute function on the input dataset and leverage the output to act as a new Dataset.
     It can be used to load / fetch the basic dataset items, like the list of `image, label` paths.
@@ -159,7 +180,7 @@ class DatasetFunc(Dataset):
         self.data = self.func(src, **self.kwargs) if func is None else func(src, **kwargs)
 
 
-class PersistentDataset(Dataset):
+class PersistentDataset(Dataset[T_co]):
     """
     Persistent storage of pre-computed values to efficiently manage larger than memory dictionary format data,
     it can operate transforms for specific fields.  Results from the non-random transform components are computed
@@ -432,7 +453,7 @@ class PersistentDataset(Dataset):
         return self._post_transform(pre_random_item)
 
 
-class CacheNTransDataset(PersistentDataset):
+class CacheNTransDataset(PersistentDataset[T_co]):
     """
     Extension of `PersistentDataset`, it can also cache the result of first N transforms, no matter it's random or not.
 
@@ -526,7 +547,7 @@ class CacheNTransDataset(PersistentDataset):
         return self.transform(item_transformed, start=self.cache_n_trans)
 
 
-class LMDBDataset(PersistentDataset):
+class LMDBDataset(PersistentDataset[T_co]):
     """
     Extension of `PersistentDataset` using LMDB as the backend.
 
@@ -724,7 +745,7 @@ class LMDBDataset(PersistentDataset):
             self._read_env = None
 
 
-class CacheDataset(Dataset):
+class CacheDataset(Dataset[T_co]):
     """
     Dataset with cache mechanism that can load data and cache deterministic transforms' result during training.
 
@@ -959,7 +980,7 @@ class CacheDataset(Dataset):
         return data
 
 
-class SmartCacheDataset(Randomizable, CacheDataset):
+class SmartCacheDataset(Randomizable, CacheDataset[T_co]):
     """
     Re-implementation of the SmartCache mechanism in NVIDIA Clara-train SDK.
     At any time, the cache pool only keeps a subset of the whole dataset. In each epoch, only the items
@@ -1263,7 +1284,7 @@ class SmartCacheDataset(Randomizable, CacheDataset):
         return self.cache_num
 
 
-class ZipDataset(Dataset):
+class ZipDataset(Dataset[T_co]):
     """
     Zip several PyTorch datasets and output data(with the same index) together in a tuple.
     If the output of single dataset is already a tuple, flatten it and extend to the result.
@@ -1313,7 +1334,7 @@ class ZipDataset(Dataset):
         return tuple(data)
 
 
-class ArrayDataset(Randomizable, _TorchDataset):
+class ArrayDataset(Randomizable, _TorchDataset[T_co]):
     """
     Dataset for segmentation and classification tasks based on array format input data and transforms.
     It ensures the same random seeds in the randomized transforms defined for image, segmentation and label.
@@ -1412,7 +1433,7 @@ class ArrayDataset(Randomizable, _TorchDataset):
         return self.dataset[index]
 
 
-class NPZDictItemDataset(Dataset):
+class NPZDictItemDataset(Dataset[T_co]):
     """
     Represents a dataset from a loaded NPZ file. The members of the file to load are named in the keys of `keys` and
     stored under the keyed name. All loaded arrays must have the same 0-dimension (batch) size. Items are always dicts
@@ -1464,7 +1485,7 @@ class NPZDictItemDataset(Dataset):
         raise AssertionError("With a dict supplied to Compose, should return a dict or a list of dicts.")
 
 
-class CSVDataset(Dataset):
+class CSVDataset(Dataset[T_co]):
     """
     Dataset to load data from CSV files and generate a list of dictionaries,
     every dictionary maps to a row of the CSV file, and the keys of dictionary
@@ -1539,7 +1560,7 @@ class CSVDataset(Dataset):
         super().__init__(data=data, transform=transform)
 
 
-class GDSDataset(PersistentDataset):
+class GDSDataset(PersistentDataset[T_co]):
     """
     An extension of the PersistentDataset using direct memory access(DMA) data path between
     GPU memory and storage, thus avoiding a bounce buffer through the CPU. This direct path can increase system
