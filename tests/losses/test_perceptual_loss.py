@@ -69,8 +69,8 @@ class TestPerceptualLoss(unittest.TestCase):
     @skip_if_quick
     def test_use_compile(self, input_param, input_shape, target_shape):
         with skip_if_downloading_fails():
-            loss = PerceptualLoss(**input_param, use_compile=False)
-            compiled_loss = PerceptualLoss(**input_param, use_compile=True)
+            loss = PerceptualLoss(spatial_dims=len(input_shape) - 2, **input_param, use_compile=False)
+            compiled_loss = PerceptualLoss(spatial_dims=len(input_shape) - 2, **input_param, use_compile=True)
         x, y = torch.randn(input_shape), torch.randn(target_shape)
         torch.manual_seed(0)
         compiled_output = compiled_loss(x, y)
