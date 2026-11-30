@@ -221,6 +221,13 @@ class TestNormalizeIntensity(NumpyImageTestCase2D):
         assert_allclose(divisor, image, type_test=False)
         assert_allclose(result, np.asarray([[0.0, 1.0], [1.0, 0.0]]), type_test=False)
 
+    def test_divisor_dtype_kept(self):
+        self.addCleanup(torch.set_default_dtype, torch.get_default_dtype())
+        torch.set_default_dtype(torch.float16)
+        divisor = torch.tensor([1e-8, 0.0], dtype=torch.float32)
+        result = NormalizeIntensity(subtrahend=0.0, divisor=divisor)(torch.tensor([1e-8, 2.0], dtype=torch.float32))
+        assert_allclose(result, torch.tensor([1.0, 2.0]), type_test=False)
+
     @parameterized.expand([[True], [False]])
     def test_all_zero_nonzero_input_unchanged(self, channel_wise):
         self.addCleanup(set_track_meta, get_track_meta())

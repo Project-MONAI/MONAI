@@ -940,7 +940,8 @@ class NormalizeIntensity(InvertibleTransform):
             _div, *_ = convert_to_dst_type(_div, img)
             if slices is not None:
                 _div = _div[slices]
-            _div = where(_div == 0.0, 1.0, _div)  # out of place, `_div` may share memory with the input divisor
+            # out of place, `_div` may share memory with the input divisor; `where` keeps the dtype of `_div`
+            _div = where(_div != 0.0, _div, 1.0)
 
         zeroed_idx = None
         if slices is not None:
