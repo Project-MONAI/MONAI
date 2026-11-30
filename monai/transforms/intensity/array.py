@@ -365,9 +365,8 @@ class StdShiftIntensity(Transform):
 
         if not self.nonzero:
             return img + self.factor * std(img)
-        out = (
-            img.clone() if isinstance(img, torch.Tensor) else img.copy()
-        )  # copy, `img` may share memory with the input
+        # copy, `img` may share memory with the input
+        out = img.clone() if isinstance(img, torch.Tensor) else img.copy()
         slices = img != 0
         if slices.any():
             out[slices] = img[slices] + self.factor * std(img[slices])
@@ -945,9 +944,8 @@ class NormalizeIntensity(InvertibleTransform):
 
         zeroed_idx = None
         if slices is not None:
-            img = (
-                img.clone() if isinstance(img, torch.Tensor) else img.copy()
-            )  # copy, `img` may share memory with the input
+            # copy, `img` may share memory with the input
+            img = img.clone() if isinstance(img, torch.Tensor) else img.copy()
             img[slices] = (masked_img - _sub) / _div
             # voxels that were non-zero but now equal zero (value == subtrahend) are indistinguishable
             # from the untouched zero voxels in the output, so record them for inverse().
