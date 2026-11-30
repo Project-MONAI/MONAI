@@ -213,6 +213,14 @@ class TestNormalizeIntensity(NumpyImageTestCase2D):
         if isinstance(image, MetaTensor):
             self.assertEqual(len(image.applied_operations), 0)
 
+    @parameterized.expand([[p] for p in TEST_NDARRAYS])
+    def test_divisor_unchanged(self, im_type):
+        image = np.asarray([[0.0, 2.0], [4.0, 0.0]], dtype=np.float32)
+        divisor = im_type(image.copy())
+        result = NormalizeIntensity(subtrahend=0.0, divisor=divisor)(im_type(image.copy()))
+        assert_allclose(divisor, image, type_test=False)
+        assert_allclose(result, np.asarray([[0.0, 1.0], [1.0, 0.0]]), type_test=False)
+
     @parameterized.expand([[True], [False]])
     def test_all_zero_nonzero_input_unchanged(self, channel_wise):
         self.addCleanup(set_track_meta, get_track_meta())
