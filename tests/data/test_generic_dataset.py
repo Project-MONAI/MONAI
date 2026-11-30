@@ -119,6 +119,12 @@ class TestGenericDataset(unittest.TestCase):
         self.assertIsInstance(dataset, ArrayDataset)
         self.assertEqual(assert_type(dataset[1], MyData)["label"], 1)
         self.assertEqual(assert_type(dataset[np.int64(2)], MyData)["label"], 2)
+        subset = assert_type(dataset[1:3], Subset[MyData])
+        self.assertIsInstance(subset, Subset)
+        self.assertEqual([i["label"] for i in subset], [1, 2])
+        subset = assert_type(dataset[[0, 3]], Subset[MyData])
+        self.assertIsInstance(subset, Subset)
+        self.assertEqual([i["label"] for i in subset], [0, 3])
 
     def test_pickle(self):
         # the datasets are pickled to be sent to the workers of a DataLoader

@@ -1421,7 +1421,16 @@ class ArrayDataset(Randomizable, _TorchDataset[T_co]):
     def randomize(self, data: Any | None = None) -> None:
         self._seed = int(self.R.randint(MAX_SEED, dtype="uint32"))
 
-    def __getitem__(self, index: SupportsIndex) -> T_co:
+    @overload
+    def __getitem__(self, index: SupportsIndex) -> T_co: ...
+
+    @overload
+    def __getitem__(self, index: slice | Sequence[int]) -> Subset[T_co]: ...
+
+    def __getitem__(self, index: SupportsIndex | slice | Sequence[int]) -> T_co | Subset[T_co]:
+        """
+        Returns a `Subset` if `index` is a slice or Sequence, a data item otherwise.
+        """
         self.randomize()
         if isinstance(self.dataset, ZipDataset):
             # set transforms of each zip component
