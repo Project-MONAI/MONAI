@@ -62,16 +62,20 @@ version numbers into other files, link there instead.
 Verified in a fresh checkout of `dev` (Python 3.12, CPU-only PyTorch):
 
 ```bash
+pip install -e ".[testing]" pytest          # testing extra: formatters + parameterized; pytest is not in it
 ./runtests.sh --help                        # list every option of the test runner
 ./runtests.sh --setup                       # install git pre-commit hooks (black, isort, ruff, DCO check)
-./runtests.sh --autofix                     # auto-format code with isort, black, and Ruff
+./runtests.sh --autofix                     # auto-format code with isort, black and ruff check --fix
 ./runtests.sh --ruff                        # ruff checks only, a fast pre-push check
 python -m pytest tests/utils/test_look_up_option.py -q   # run a single test module
 ```
 
-For the full pre-PR test suite, see the "Unit testing" section of
-`CONTRIBUTING.md`. Do not add a command to the list above unless you have
-actually run it in this repository.
+`--setup` pip-installs the development dependencies only when `pre-commit` is
+not already available (`install_deps` in `runtests.sh`), which is why the
+install line comes first: on a host that already has the hook, `--setup` adds
+the hook and nothing else. The full pre-PR suite is in the "Unit testing"
+section of `CONTRIBUTING.md`. Do not add a command to the list above unless you
+have actually run it in this repository.
 
 ## Repo-wide conventions
 
