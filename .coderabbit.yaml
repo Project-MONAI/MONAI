@@ -66,9 +66,9 @@ reviews:
     - "WIP"
     - "DO NOT MERGE"
 
-# opt out for now until it's clear this isn't too much info and is useful
+# knowledge base enabled
 knowledge_base:
-  opt_out: true
+  opt_out: false
 
 # chat is allowed
 chat:
