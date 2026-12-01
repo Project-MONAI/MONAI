@@ -20,7 +20,7 @@ need a distributed, GPU-based environment; integration tests are named
   from `tests/test_utils.py`. Mark genuinely slow tests instead of shrinking
   them until they stop testing anything.
 - Do not add test images or other binary data. Small inputs are generated in
-  code; real data is fetched through the `tests.utils` helpers from the
+  code; real data is fetched through the `tests.test_utils` helpers from the
   MONAI-extra-test-data releases (`CONTRIBUTING.md`, "Testing data"). The
   binaries already tracked under `tests/testing_data` are existing fixtures
   with tests pointing at them, so do not remove them as cleanup.

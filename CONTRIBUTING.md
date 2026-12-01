@@ -37,7 +37,7 @@ Attribution of AI-generated content should be included, for example with trailer
 
 Code review and analysis can be assisted through the use of tools, for example linting or formatting tools. Diagnostic output from such tools does not form part of the submission but should be clearly labelled. The key emphasis is that these tools assist and do not replace human review, so contributors and reviewers must consider what might be missed by these tools, or what might be hallucinated. It might be helpful to review code with a different tool from one used for generation.
 
-The root [`AGENTS.md`](AGENTS.md) describes how the code base works for AI coding assistants, and a package can add its own `AGENTS.md` next to its code for notes specific to it. Treat these files as documentation: when a change alters a convention one of them describes, update that file in the same pull request. `AGENTS.md` is the only copy — do not add a `CLAUDE.md` beside one. A CLAUDE-named file, including a personal one at or above the checkout root, takes the place of the root `AGENTS.md` for Claude Code, so keep personal instructions in `~/.claude/` instead.
+The root [`AGENTS.md`](AGENTS.md) describes how the code base works for AI coding assistants, and a package can add its own `AGENTS.md` next to its code for notes specific to it. Treat these files as documentation: when a change alters a convention one of them describes, update that file in the same pull request.
 
 ## The contribution process
 
@@ -161,7 +161,7 @@ the minimal CI runner will not execute it.
 Testing data such as images and binary files should not be placed in the source code repository.
 Please deploy them to a reliable file sharing location (the current preferred one is [https://github.com/Project-MONAI/MONAI-extra-test-data/releases](https://github.com/Project-MONAI/MONAI-extra-test-data/releases)).
 At test time, the URLs within `tests/testing_data/data_config.json` are accessible
-via the APIs provided in `tests.utils`: `tests.utils.testing_data_config` and `tests.utils.download_url_or_skip_test`.
+via the APIs provided in `tests.test_utils`: `tests.test_utils.testing_data_config` and `tests.test_utils.download_url_or_skip_test`.
 
 *If it's not tested, it's broken*
 
