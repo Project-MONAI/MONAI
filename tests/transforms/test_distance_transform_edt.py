@@ -167,6 +167,14 @@ class TestDistanceTransformEDT(unittest.TestCase):
         assert_allclose(output, expected_output, atol=1e-4, rtol=1e-4, type_test=False)
 
     @parameterized.expand(TEST_CASES)
+    @unittest.skipUnless(torch.backends.mps.is_available(), "MPS is required.")
+    def test_scipy_transform_mps(self, input, expected_output):
+        output = DistanceTransformEDT()(torch.as_tensor(input, device="mps"))
+        self.assertEqual(output.device.type, "mps")
+        self.assertEqual(output.dtype, torch.float32)
+        assert_allclose(output.cpu(), expected_output, atol=1e-4, rtol=1e-4, type_test=False)
+
+    @parameterized.expand(TEST_CASES)
     @skip_if_no_cuda
     @unittest.skipUnless(HAS_CUPY, "CuPy is required.")
     @unittest.skipUnless(momorphology, "cuCIM transforms are required.")
