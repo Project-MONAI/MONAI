@@ -13,7 +13,7 @@ MONAI (Medical Open Network for AI) is a PyTorch-based, open-source framework
 for deep learning in healthcare imaging, part of the PyTorch Ecosystem. It
 provides domain-optimized data transforms, networks, losses, metrics, training
 engines, and a bundle configuration system, with research and clinical users.
-Supported Python and PyTorch versions live in `pyproject.toml`; do not copy
+Supported Python and PyTorch versions live in `pyproject.toml` and `setup.py`; do not copy
 version numbers into other files, link there instead.
 
 ## Repository map
