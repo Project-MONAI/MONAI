@@ -51,10 +51,10 @@ reviews:
         verify that tests/AGENTS.md was updated in the same change, and flag it if it was not.
     - path: 'docs/**'
       instructions: >-
-        The documentation tree has its own AGENTS.md (docs/AGENTS.md). Flag this change only if it makes a statement
-        in docs/AGENTS.md inaccurate (for example the docs layout, the build commands, or where release notes go) and
-        docs/AGENTS.md was not updated in the same change. Adding an entry to an existing per-area page does not by
-        itself make that file stale.
+        The documentation tree has its own AGENTS.md (docs/AGENTS.md). In addition to the usual review, if this change
+        makes a statement in docs/AGENTS.md inaccurate (for example the docs layout, the build commands, or where
+        release notes go) and docs/AGENTS.md was not updated in the same change, flag the missing AGENTS.md update.
+        Adding an entry to an existing per-area page does not by itself make docs/AGENTS.md stale.
 
   auto_review:
     # Automatic Review | Automatic code review

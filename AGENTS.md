@@ -65,7 +65,7 @@ Verified in a fresh checkout of `dev` (Python 3.12, CPU-only PyTorch):
 pip install -e ".[testing]" pytest          # testing extra: formatters + parameterized; pytest is not in it
 ./runtests.sh --help                        # list every option of the test runner
 ./runtests.sh --setup                       # install git pre-commit hooks (black, isort, ruff, DCO check)
-./runtests.sh --autofix                     # auto-format code with isort, black and ruff check --fix
+./runtests.sh --autofix                     # rewrites files: isort, black, ruff check --fix --unsafe-fixes
 ./runtests.sh --ruff                        # ruff checks only, a fast pre-push check
 python -m pytest tests/utils/test_look_up_option.py -q   # run a single test module
 ```
@@ -84,9 +84,9 @@ have actually run it in this repository.
 - Every commit needs a DCO sign-off: `git commit -s`. The sign-off identity is
   the human author who takes responsibility for the change. The DCO app fails PRs
   with commits missing it; see [Signing your work](CONTRIBUTING.md#signing-your-work).
-- Format and lint with `./runtests.sh --autofix` (runs `isort`, `black` and `ruff check --fix`) before
-  committing. If pre-commit hooks are installed (`./runtests.sh --setup`), the same checks also run on every
-  `git commit`.
+- Format and lint with `./runtests.sh --autofix` (runs `isort`, `black` and `ruff check --fix --unsafe-fixes`,
+  so review the diff it leaves) before committing. If pre-commit hooks are installed (`./runtests.sh --setup`),
+  the same tools also run on every `git commit`, with `ruff check --fix` only.
 - Line length is 120. Docstrings are Google style. Public APIs carry type hints.
 - American English spelling (`normalize`, `visualize`), as in PyTorch.
 - New source files start with the Apache 2.0 license header used across the
