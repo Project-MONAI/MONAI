@@ -14,10 +14,13 @@ from __future__ import annotations
 from multiprocessing.context import SpawnContext
 from queue import Empty, Full, Queue
 from threading import Thread
+from typing import TypeVar
 
 import torch
 
 from monai.data import DataLoader, Dataset
+
+T_co = TypeVar("T_co", covariant=True)
 
 
 class ThreadBuffer:
@@ -134,7 +137,7 @@ class _ProcessThreadContext(SpawnContext):
     Queue = _ProcessQueue  # type: ignore
 
 
-class ThreadDataLoader(DataLoader):
+class ThreadDataLoader(DataLoader[T_co]):
     """
     Subclass of `DataLoader` using a `ThreadBuffer` object to implement `__iter__` method asynchronously. This will
     iterate over data from the loader as expected however the data is generated on a separate thread. Use this class
@@ -177,7 +180,7 @@ class ThreadDataLoader(DataLoader):
 
     def __init__(
         self,
-        dataset: Dataset,
+        dataset: Dataset[T_co],
         buffer_size: int = 1,
         buffer_timeout: float = 0.01,
         repeats: int = 1,

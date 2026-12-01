@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import json
 import logging
@@ -29,7 +30,7 @@ from urllib.parse import urlparse
 from urllib.request import urlopen, urlretrieve
 
 from monai.config.type_definitions import PathLike
-from monai.utils import look_up_option, min_version, optional_import
+from monai.utils import MONAIEnvVars, look_up_option, min_version, optional_import
 from monai.utils.deprecate_utils import warn_deprecated
 
 requests, has_requests = optional_import("requests")
@@ -46,6 +47,7 @@ else:
 __all__ = [
     "HashCheckError",
     "check_hash",
+    "create_temp_dir",
     "download_url",
     "extractall",
     "download_and_extract",
@@ -135,6 +137,59 @@ def _download_with_progress(url: str, filepath: Path, progress: bool = True) -> 
         raise e
 
 
+def confined_path(
+    root: PathLike,
+    relative: PathLike,
+    *,
+    require_existing_dir: bool = False,
+    allow_subdirs: bool = True,
+    create_parents: bool = False,
+) -> Path:
+    """
+    Join ``relative`` onto ``root`` and require that the resolved result stays inside ``root``.
+
+    This is the shared containment primitive for every place MONAI writes a file to a path built
+    from a name it did not choose (archive members, remote download manifests, paths read from a
+    config file). It resolves both ``root`` and the joined target before comparing, so a symlinked
+    base directory (for example ``/tmp`` -> ``/private/tmp`` on macOS) does not cause a false
+    rejection, and uses :meth:`~pathlib.Path.is_relative_to` so a sibling prefix (``/x/foo2`` vs
+    ``/x/foo``) is not treated as inside.
+
+    Note:
+        Resolution follows symlinks that already exist, which stops ``..`` and symlinked-parent
+        escapes at check time. It does not defend against a symlink planted inside ``root`` between
+        this check and a later write (TOCTOU); callers that extract untrusted archives must also
+        reject symlink/hardlink members (see :func:`safe_extract_member`).
+
+    Args:
+        root: the directory the result must stay inside.
+        relative: the untrusted name to join onto ``root``. An absolute value is rejected unless it
+            already resolves inside ``root``.
+        require_existing_dir: when True, raise unless ``root`` is an existing directory.
+        allow_subdirs: when False, the result must be a direct child of ``root`` (reject ``a/b``).
+        create_parents: when True, create the parent directory of the result before returning.
+
+    Returns:
+        The resolved absolute target path.
+
+    Raises:
+        ValueError: if ``root`` is required to exist and does not, if the resolved target is
+            ``root`` itself or escapes ``root``, or if ``allow_subdirs`` is False and the target is
+            nested below ``root``.
+    """
+    root_path = Path(root).resolve()
+    if require_existing_dir and not root_path.is_dir():
+        raise ValueError(f"Expected an existing directory, got: {root!r}.")
+    target = Path(root_path, relative).resolve()
+    if target == root_path or not target.is_relative_to(root_path):
+        raise ValueError(f"Unsafe path: {str(relative)!r} does not stay inside {str(root_path)!r}.")
+    if not allow_subdirs and target.parent != root_path:
+        raise ValueError(f"Unsafe path: {str(relative)!r} must be a direct child of {str(root_path)!r}.")
+    if create_parents:
+        target.parent.mkdir(parents=True, exist_ok=True)
+    return target
+
+
 def safe_extract_member(member, extract_to):
     """Securely verify compressed package member paths to prevent path traversal attacks"""
     # Get member path (handle different compression formats)
@@ -152,19 +207,17 @@ def safe_extract_member(member, extract_to):
 
     member_path = os.path.normpath(member_path)
 
+    # Archive-specific: a member name must never be absolute or contain `..`.
     if os.path.isabs(member_path) or ".." in member_path.split(os.sep):
         raise ValueError(f"Unsafe path detected in archive: {member_path}")
 
-    full_path = os.path.join(extract_to, member_path)
-    full_path = os.path.normpath(full_path)
-
-    extract_root = os.path.realpath(extract_to)
-    target_real = os.path.realpath(full_path)
-    # Ensure the resolved path stays within the extraction root
-    if os.path.commonpath([extract_root, target_real]) != extract_root:
-        raise ValueError(f"Unsafe path: path traversal {member_path}")
-
-    return full_path
+    # Shared containment check (resolve both sides, stay inside the extraction root).
+    # Return the resolved destination that passed the check, so the path written matches the path
+    # that was validated even when ``extract_to`` contains a symlink.
+    try:
+        return str(confined_path(extract_to, member_path))
+    except ValueError as e:
+        raise ValueError(f"Unsafe path: path traversal {member_path}") from e
 
 
 def check_hash(filepath: PathLike, val: str | None = None, hash_type: str = "sha256") -> bool:
@@ -469,3 +522,37 @@ def download_and_extract(
         filename = filepath or Path(tmp_dir, get_filename_from_url(url)).resolve()
         download_url(url=url, filepath=filename, hash_val=hash_val, hash_type=hash_type, progress=progress)
         extractall(filepath=filename, output_dir=output_dir, file_type=file_type, has_base=has_base)
+
+
+def create_temp_dir(directory: PathLike | None = None, delete_on_finalise: bool = False) -> str:
+    """
+    Creates or uses an existing temporary directory. If `directory` is given, this is used as the path to a directory
+    which is created if it doesn't exist already. If `directory` is None, the value of the environment variable
+    `MONAI_DATA_DIRECTORY` is used instead, if this is not present then a random temporary directory is chosen. If
+    `delete_on_finalise` is True, or a random temp directory was created, the directory and its contents will be deleted
+    when the process exits. This will not delete the `MONAI_DATA_DIRECTORY` in any situation.
+
+    Args:
+        directory: path to desired temporary directory, or None to use MONAI_DATA_DIRECTORY or choose a random one.
+        delete_on_finalise: if True, the given or chosen directory and contents will be deleted when the process exits.
+
+    Returns:
+        The path to the existing or new temporary directory, if `directory` is given this will be returned, otherwise it
+        will be the value of MONAI_DATA_DIRECTORY if present or the chosen random directory. This directory will exist.
+
+    """
+    if directory is None:
+        directory = MONAIEnvVars.data_dir()
+        delete_on_finalise = directory is None  # override argument so MONAI data directory isn't deleted by accident
+
+        if directory is None:  # choose a temporary directory which will be deleted on exit
+            directory = tempfile.mkdtemp()
+    else:
+        directory = str(directory)  # convert Path if given
+
+    os.makedirs(directory, exist_ok=True)
+
+    if delete_on_finalise:
+        atexit.register(shutil.rmtree, directory, ignore_errors=True)
+
+    return directory
