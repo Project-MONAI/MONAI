@@ -202,6 +202,51 @@ class TestNormalizeIntensity(NumpyImageTestCase2D):
         inv = transform.inverse(transform(img.clone()))
         assert_allclose(inv, img, type_test=False, rtol=1e-4, atol=1e-4)
 
+    @parameterized.expand([[p, nz, cw] for p in TEST_NDARRAYS for nz in (True, False) for cw in (True, False)])
+    def test_input_unchanged(self, im_type, nonzero, channel_wise):
+        data = np.stack((np.asarray([[0.0, 1.0], [2.0, 4.0]]), np.asarray([[1.0, 0.0], [3.0, 9.0]])))
+        image = im_type(data.astype(np.float32))
+        normalizer = NormalizeIntensity(nonzero=nonzero, channel_wise=channel_wise)
+        result = normalizer(image)
+        assert_allclose(image, data, type_test=False)
+        assert_allclose(result, normalizer(image), type_test=False)
+        if isinstance(image, MetaTensor):
+            self.assertEqual(len(image.applied_operations), 0)
+
+    @parameterized.expand([[p] for p in TEST_NDARRAYS])
+    def test_divisor_unchanged(self, im_type):
+        image = np.asarray([[0.0, 2.0], [4.0, 0.0]], dtype=np.float32)
+        divisor = im_type(image.copy())
+        result = NormalizeIntensity(subtrahend=0.0, divisor=divisor)(im_type(image.copy()))
+        assert_allclose(divisor, image, type_test=False)
+        assert_allclose(result, np.asarray([[0.0, 1.0], [1.0, 0.0]]), type_test=False)
+
+    @parameterized.expand([[p] for p in TEST_NDARRAYS])
+    def test_channel_wise_divisor_unchanged(self, im_type):
+        divisor = im_type(np.asarray([2.0, 0.0], dtype=np.float32))
+        result = NormalizeIntensity(subtrahend=[0.0, 0.0], divisor=divisor, channel_wise=True)(
+            im_type(np.full((2, 2), 4.0, dtype=np.float32))
+        )
+        assert_allclose(divisor, np.asarray([2.0, 0.0]), type_test=False)
+        assert_allclose(result, np.asarray([[2.0, 2.0], [4.0, 4.0]]), type_test=False)
+
+    def test_divisor_dtype_kept(self):
+        # replacing zero divisors must keep the divisor's dtype, not use the torch default dtype
+        self.addCleanup(torch.set_default_dtype, torch.get_default_dtype())
+        torch.set_default_dtype(torch.float16)
+        divisor = torch.tensor([1e-8, 0.0], dtype=torch.float32)
+        result = NormalizeIntensity(subtrahend=0.0, divisor=divisor)(torch.tensor([1e-8, 2.0], dtype=torch.float32))
+        assert_allclose(result, torch.tensor([1.0, 2.0]), type_test=False)
+
+    @parameterized.expand([[True], [False]])
+    def test_all_zero_nonzero_input_unchanged(self, channel_wise):
+        self.addCleanup(set_track_meta, get_track_meta())
+        set_track_meta(True)
+        image = MetaTensor(torch.zeros((2, 3, 3)))
+        result = NormalizeIntensity(nonzero=True, channel_wise=channel_wise)(image)
+        self.assertIsNot(result, image)
+        self.assertEqual(len(image.applied_operations), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

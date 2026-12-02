@@ -18,6 +18,8 @@ import torch
 from parameterized import parameterized
 
 from monai.transforms import RandCoarseShuffle
+from monai.utils import convert_to_numpy
+from tests.test_utils import TEST_NDARRAYS, assert_allclose
 
 TEST_CASES = [
     [
@@ -59,6 +61,16 @@ class TestRandCoarseShuffle(unittest.TestCase):
         g.set_random_state(seed=12)
         result = g(**input_data)
         np.testing.assert_allclose(result, expected_val, rtol=1e-4, atol=1e-4)
+
+    @parameterized.expand([[p] for p in TEST_NDARRAYS])
+    def test_input_unchanged(self, im_type):
+        data = np.arange(64, dtype=np.float32).reshape((1, 4, 4, 4))
+        im = im_type(data.copy())
+        g = RandCoarseShuffle(holes=2, spatial_size=2, prob=1.0)
+        g.set_random_state(seed=12)
+        result = g(im)
+        assert_allclose(im, data, type_test=False)
+        self.assertFalse(np.allclose(convert_to_numpy(result), data))
 
 
 if __name__ == "__main__":

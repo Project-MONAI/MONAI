@@ -18,7 +18,7 @@ import torch
 from parameterized import parameterized
 
 from monai.transforms import RandRicianNoise
-from tests.test_utils import TEST_NDARRAYS, NumpyImageTestCase2D
+from tests.test_utils import TEST_NDARRAYS, NumpyImageTestCase2D, assert_allclose
 
 TESTS = []
 for p in TEST_NDARRAYS:
@@ -46,6 +46,15 @@ class TestRandRicianNoise(NumpyImageTestCase2D):
         if isinstance(noised, torch.Tensor):
             noised = noised.cpu()
         np.testing.assert_allclose(expected, noised, atol=1e-5)
+
+    @parameterized.expand([[p, cw] for p in TEST_NDARRAYS for cw in (True, False)])
+    def test_input_unchanged(self, in_type, channel_wise):
+        data = self.imt.astype(np.float32)
+        im = in_type(data.copy())
+        rician_fn = RandRicianNoise(prob=1.0, std=0.5, channel_wise=channel_wise)
+        rician_fn.set_random_state(0)
+        rician_fn(im)
+        assert_allclose(im, data, type_test=False, atol=0, rtol=0)
 
 
 if __name__ == "__main__":
