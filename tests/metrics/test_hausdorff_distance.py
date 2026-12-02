@@ -277,5 +277,39 @@ class TestHausdorffDistance(unittest.TestCase):
                     _compute_percentile_hausdorff_distance(torch.tensor([1.0, 2.0, 3.0]), percentile)
 
 
+class TestSurfaceMetricsListSpacing(unittest.TestCase):
+    """A list of channel-first images may carry one spacing tuple per image."""
+
+    def test_per_image_spacing_on_a_list_of_volumes(self):
+        from monai.metrics import SurfaceDiceMetric, SurfaceDistanceMetric
+
+        targets = [torch.zeros((1, depth, 8, 8), dtype=torch.bool) for depth in (8, 10)]
+        for target in targets:
+            target[0, 3, 3, 3] = True
+        predictions = [torch.roll(target, shifts=1, dims=1) for target in targets]
+        # One voxel shift along the first spatial axis, scaled by each image's spacing.
+        spacing = [(2.0, 1.0, 1.0), (5.0, 1.0, 1.0)]
+
+        cases = [
+            (HausdorffDistanceMetric(), [2.0, 5.0]),
+            (SurfaceDistanceMetric(), [2.0, 5.0]),
+            (SurfaceDiceMetric(class_thresholds=[2.5]), [1.0, 0.0]),
+        ]
+        for metric, expected in cases:
+            with self.subTest(metric=type(metric).__name__):
+                result = metric(predictions, targets, spacing=spacing)
+                np.testing.assert_allclose(result.flatten().tolist(), expected, rtol=1e-6)
+
+    def test_single_spacing_still_applies_to_every_image(self):
+        """A flat spacing tuple is shared by all images, not split per image."""
+        targets = [torch.zeros((1, 8, 8), dtype=torch.bool) for _ in range(2)]
+        for target in targets:
+            target[0, 3, 3] = True
+        predictions = [torch.roll(target, shifts=1, dims=1) for target in targets]
+
+        result = HausdorffDistanceMetric()(predictions, targets, spacing=(3.0, 1.0))
+        np.testing.assert_allclose(result.flatten().tolist(), [3.0, 3.0], rtol=1e-6)
+
+
 if __name__ == "__main__":
     unittest.main()
