@@ -37,6 +37,27 @@ affine = torch.eye(4, dtype=torch.float64)
 affine[0, 0] = 2.0
 TEST_INPUT3 = MetaTensor(TEST_INPUT2, affine=affine)
 
+# one-hot labels: the single voxel of class 1 touches the larger object of class 2
+TEST_ONEHOT_IN = np.array(
+    [
+        [[0, 0, 0, 1, 1], [1, 0, 0, 1, 1], [1, 0, 0, 1, 1], [1, 1, 1, 1, 1]],
+        [[1, 0, 0, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0]],
+        [[0, 1, 1, 0, 0], [0, 1, 1, 0, 0], [0, 1, 1, 0, 0], [0, 0, 0, 0, 0]],
+    ]
+)
+TEST_ONEHOT_OUT = TEST_ONEHOT_IN.copy()
+TEST_ONEHOT_OUT[1] = 0
+
+# overlapping channels: the object in channel 0 lies inside the larger object in channel 1
+TEST_OVERLAP_IN = np.array(
+    [
+        [[1, 1, 0, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0]],
+        [[1, 1, 1, 0, 0], [1, 1, 1, 0, 0], [1, 1, 1, 0, 0], [0, 0, 0, 0, 0]],
+    ]
+)
+TEST_OVERLAP_OUT = TEST_OVERLAP_IN.copy()
+TEST_OVERLAP_OUT[0] = 0
+
 TESTS: list[tuple] = []
 for dtype in (int, float):
     for p in TEST_NDARRAYS:
@@ -46,6 +67,9 @@ for dtype in (int, float):
         TESTS.append((dtype, p, TEST_INPUT1, None, {"min_size": 7, "connectivity": 2}))
         # for non-independent channels, the twos should stay
         TESTS.append((dtype, p, TEST_INPUT1, TEST_OUTPUT1, {"min_size": 2, "independent_channels": False}))
+        # objects of different channels should not be joined along the channel dimension
+        TESTS.append((dtype, p, TEST_ONEHOT_IN, TEST_ONEHOT_OUT, {"min_size": 3, "connectivity": 2}))
+        TESTS.append((dtype, p, TEST_OVERLAP_IN, TEST_OVERLAP_OUT, {"min_size": 3}))
 
 TESTS_PHYSICAL: list[tuple] = []
 for dtype in (int, float):
