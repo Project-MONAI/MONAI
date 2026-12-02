@@ -15,6 +15,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from typing import Any
 
+import numpy as np
 import torch
 
 from monai.config import TensorOrList
@@ -96,13 +97,34 @@ class IterationMetric(Metric):
 
         Note: subclass may enhance the operation to have multi-thread support.
         """
+        num_images = len(y_pred) if isinstance(y_pred, (list, tuple)) else len(y)
+
+        # ``spacing`` may carry one value per image as a sequence of sequences. Each
+        # image is computed separately below with a batch size of one, so pass only
+        # its own spacing instead of the whole batch's spacing (which would fail
+        # ``prepare_spacing``'s batch-size check). A single spacing tuple/array is a
+        # flat sequence of numbers and is left untouched for every image.
+        spacing = kwargs.get("spacing")
+        per_image_spacing = None
+        if (
+            isinstance(spacing, (Sequence, np.ndarray))
+            and len(spacing) == num_images
+            and isinstance(spacing[0], (Sequence, np.ndarray))
+        ):
+            per_image_spacing = list(spacing)
+
+        def kwargs_for(index: int) -> dict:
+            if per_image_spacing is None:
+                return kwargs
+            return {**kwargs, "spacing": per_image_spacing[index]}
+
         if y is not None:
             ret = [
-                self._compute_tensor(p.detach().unsqueeze(0), y_.detach().unsqueeze(0), **kwargs)
-                for p, y_ in zip(y_pred, y)
+                self._compute_tensor(p.detach().unsqueeze(0), y_.detach().unsqueeze(0), **kwargs_for(i))
+                for i, (p, y_) in enumerate(zip(y_pred, y))
             ]
         else:
-            ret = [self._compute_tensor(p_.detach().unsqueeze(0), None, **kwargs) for p_ in y_pred]
+            ret = [self._compute_tensor(p_.detach().unsqueeze(0), None, **kwargs_for(i)) for i, p_ in enumerate(y_pred)]
 
         # concat the list of results (e.g. a batch of evaluation scores)
         if isinstance(ret[0], torch.Tensor):
