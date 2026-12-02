@@ -234,8 +234,8 @@ class AsymmetricUnifiedFocalLoss(_Loss):
         Args:
             y_pred : the shape should be BNH[WD], where N is the number of classes.
                 It only supports binary segmentation.
-                The input should be the original logits since it will be transformed by
-                a sigmoid in the forward function.
+                The input should be the predicted probabilities, e.g. the output of
+                a sigmoid activation, in the range [0, 1].
             y_true : the shape should be BNH[WD], where N is the number of classes.
                 It only supports binary segmentation.
 
