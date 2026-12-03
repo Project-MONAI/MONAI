@@ -602,7 +602,8 @@ class PostFilterLabeld(MapTransform):
             do_reconstruction: if True, keep only the parts of each mask connected to its click point in
                 ``nuc_points``. A patch whose click is outside the mask is left unchanged, with a warning.
             nuc_points: click points, one per patch (``nuc_points[i]`` is reshaped to the mask shape).
-                Required when ``do_reconstruction`` is True.
+                Any positive value counts as a click, so pass the raw click map rather than a Gaussian-smoothed
+                signal. Required when ``do_reconstruction`` is True.
 
         Returns:
             Boolean masks with the same shape as ``preds``.
