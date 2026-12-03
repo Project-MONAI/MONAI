@@ -124,6 +124,17 @@ class TestSliceInfererKwargs(unittest.TestCase):
 
         torch.testing.assert_close(result, input_volume + condition_volume + 2.0)
 
+    @parameterized.expand(TEST_CASES)
+    def test_with_coord_and_condition_raises(self, spatial_dim):
+        spatial_dim = int(spatial_dim)
+        input_volume = torch.ones(1, 1, 8, 9, 10)
+        roi_size = list(input_volume.shape[2:])
+        roi_size.pop(spatial_dim)
+
+        inferer = SliceInferer(roi_size=roi_size, spatial_dim=spatial_dim, with_coord=True)
+        with self.assertRaisesRegex(ValueError, "with_coord"):
+            inferer(input_volume, _OffsetNet(), condition=torch.ones_like(input_volume), offset=2.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -802,6 +802,8 @@ class SliceInferer(SlidingWindowInferer):
         condition = kwargs.get("condition", None)
         if condition is not None and condition.shape != inputs.shape:
             raise ValueError(f"`condition` must match shape of `inputs` ({inputs.shape}), but got {condition.shape}")
+        if self.with_coord and condition is not None:
+            raise ValueError("SliceInferer does not support `with_coord=True` together with a `condition`.")
 
         # `sliding_window_inference` windows `condition` alongside `inputs` and passes it back via kwargs,
         # while the remaining args and kwargs are forwarded to ``network`` unchanged.
