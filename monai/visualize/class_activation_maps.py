@@ -22,7 +22,7 @@ import torch.nn.functional as F
 
 from monai.config import NdarrayTensor
 from monai.transforms import ScaleIntensity
-from monai.utils import ensure_tuple
+from monai.utils import ensure_tuple, unsqueeze_right
 from monai.visualize.visualizer import default_upsampler
 
 __all__ = ["CAM", "GradCAM", "GradCAMpp", "ModelWithHooks", "default_normalizer"]
@@ -135,12 +135,15 @@ class ModelWithHooks:
 
         Returns:
             a tensor of shape ``(B, ...)`` holding one score per batch element.
+
+        Raises:
+            ValueError: if ``class_idx`` is a non-scalar tensor whose first dimension differs from the batch size.
         """
         if isinstance(class_idx, int):
             return logits[:, class_idx]
         idx = torch.as_tensor(class_idx, dtype=torch.long, device=logits.device)
         if idx.ndim == 0:
-            return logits[:, int(idx)]
+            return logits[:, idx]
         if idx.shape[0] != logits.shape[0]:
             raise ValueError(
                 f"expected one class index per batch element, got {idx.shape[0]} for batch size {logits.shape[0]}."
@@ -417,6 +420,8 @@ class GradCAMpp(GradCAM):
         Chattopadhyay et al., Grad-CAM++: Improved Visual Explanations for Deep Convolutional Networks,
         https://arxiv.org/abs/1710.11063
 
+    For spatial logits ``(B, C, ...)`` the class score of each image is the mean of its per-location scores.
+
     See Also:
 
         - :py:class:`monai.visualize.class_activation_maps.GradCAM`
@@ -434,7 +439,7 @@ class GradCAMpp(GradCAM):
         # one class score per batch element, broadcast over the channel and spatial dimensions of its gradient;
         # spatial logits give one score per location, averaged here: exp(score) only scales the map of each image
         # by a positive factor, and the mean keeps that factor finite where a sum over many locations overflows
-        score = cast(torch.Tensor, self.nn_module.score).reshape(b, -1).mean(1).reshape(b, *([1] * (grad.ndim - 1)))
+        score = unsqueeze_right(cast(torch.Tensor, self.nn_module.score).reshape(b, -1).mean(1), grad.ndim)
         relu_grad = F.relu(score.exp() * grad)
         weights = (alpha * relu_grad).view(b, c, -1).sum(-1).view(b, c, *[1] * len(spatial))
         acti_map = (weights * acti).sum(1, keepdim=True)

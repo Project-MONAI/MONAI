@@ -86,6 +86,7 @@ class TestGradientClassActivationMap(unittest.TestCase):
         ``None`` (per-image argmax), an integer (same class for every image) and a tensor (one class per image).
         """
         device = "cuda:0" if torch.cuda.is_available() else "cpu"
+        torch.manual_seed(0)
         model = DENSENET3D.to(device)
         model.eval()
         vis = vis_type(model)
@@ -101,6 +102,7 @@ class TestGradientClassActivationMap(unittest.TestCase):
     def test_smoothgrad_batch_without_noise(self):
         """With zero noise and a single sample, ``SmoothGrad`` on a batch reduces to ``VanillaGrad``."""
         device = "cuda:0" if torch.cuda.is_available() else "cpu"
+        torch.manual_seed(0)
         model = DENSENET3D.to(device)
         model.eval()
         x = torch.rand((2, 1, 6, 6, 6), device=device)

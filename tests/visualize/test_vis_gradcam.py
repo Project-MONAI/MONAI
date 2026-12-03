@@ -235,6 +235,7 @@ class TestGradientClassActivationMap(unittest.TestCase):
         ``None`` (per-image argmax), an integer (same class for every image) and a tensor (one class per image).
         """
         device = "cuda:0" if torch.cuda.is_available() else "cpu"
+        torch.manual_seed(0)
         model = DenseNet(
             spatial_dims=3, in_channels=1, out_channels=3, init_features=2, growth_rate=2, block_config=(6,)
         )
@@ -257,6 +258,7 @@ class TestGradientClassActivationMap(unittest.TestCase):
         on its own, for ``class_idx`` given as ``None`` (per-location argmax), an integer and a per-image tensor.
         """
         device = "cuda:0" if torch.cuda.is_available() else "cpu"
+        torch.manual_seed(0)
         model = _spatial_output_net().to(device)
         model.eval()
         cam = cam_class(nn_module=model, target_layers="1")

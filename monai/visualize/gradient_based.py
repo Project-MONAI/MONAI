@@ -18,6 +18,7 @@ from typing import Any
 import torch
 
 from monai.networks.utils import replace_modules_temp
+from monai.utils import unsqueeze_right
 from monai.utils.module import optional_import
 from monai.visualize.class_activation_maps import ModelWithHooks
 
@@ -135,12 +136,11 @@ class SmoothGrad(VanillaGrad):
     def __call__(self, x: torch.Tensor, index: torch.Tensor | int | None = None, **kwargs: Any) -> torch.Tensor:
         # noise scale of each batch element is ``stdev_spread`` times the intensity range of that element
         x_flat = x.detach().reshape(x.shape[0], -1)
-        stdev = self.stdev_spread * (x_flat.max(dim=1)[0] - x_flat.min(dim=1)[0])
-        stdev = stdev.view(-1, *([1] * (x.ndim - 1)))
+        stdev = unsqueeze_right(self.stdev_spread * (x_flat.max(dim=1)[0] - x_flat.min(dim=1)[0]), x.ndim)
         total_gradients = torch.zeros_like(x)
         for _ in self.range(self.n_samples):
             # create noisy image
-            noise = torch.randn(x.shape, dtype=torch.float32, device=x.device) * stdev
+            noise = torch.randn_like(x, dtype=torch.float32) * stdev
             x_plus_noise = x + noise
             x_plus_noise = x_plus_noise.detach()
 
