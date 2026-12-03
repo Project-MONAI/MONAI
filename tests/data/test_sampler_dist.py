@@ -69,12 +69,8 @@ class DistributedSamplerDropLastTest(unittest.TestCase):
         self.assertTrue(all(i in (0, 2) for i in indices))
 
     def test_even_divisible_false_drop_last_less_data(self):
-        with self.assertRaisesRegex(
-            ValueError, "the dataset length is less than the number of participating ranks"
-        ):
-            DistributedSampler(
-                dataset=[1], shuffle=False, even_divisible=False, num_replicas=2, rank=0, drop_last=True
-            )
+        with self.assertRaisesRegex(ValueError, "the dataset length is less than the number of participating ranks"):
+            DistributedSampler(dataset=[1], shuffle=False, even_divisible=False, num_replicas=2, rank=0, drop_last=True)
 
 
 class DistributedSamplerTest(DistTestCase):
