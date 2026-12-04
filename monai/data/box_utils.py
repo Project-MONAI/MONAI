@@ -713,7 +713,7 @@ def boxes_center_distance(
         dists = (center1[:, None] - center2[None]).pow(2).sum(-1).sqrt()  # type: ignore
     else:
         # before sum: (N, M, spatial_dims)
-        dists = (center1[:, None] - center2[None]).sum(-1)
+        dists = (center1[:, None] - center2[None]).abs().sum(-1)
 
     # convert tensor back to numpy if needed
     (dists, center1, center2), *_ = convert_to_dst_type(src=(dists, center1, center2), dst=boxes1)
