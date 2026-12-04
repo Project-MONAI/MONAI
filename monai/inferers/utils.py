@@ -293,9 +293,14 @@ def sliding_window_inference(
             b_shape = sw_device_buffer[ss].shape
             seg_chns, seg_shape = b_shape[1], b_shape[2:]
             z_scale = None
+            # Derive each output's weight map from the *original* importance map.
+            # Re-binding the shared `w_t` here would make output ss>=1 use a map
+            # already interpolated to output ss-1's shape: wrong blending weights,
+            # and a shape mismatch (crash) when consecutive outputs differ in size.
+            w_t_ss = w_t
             if not buffered and seg_shape != roi_size:
                 z_scale = [out_w_i / float(in_w_i) for out_w_i, in_w_i in zip(seg_shape, roi_size)]
-                w_t = F.interpolate(w_t, seg_shape, mode=_nearest_mode)
+                w_t_ss = F.interpolate(w_t, seg_shape, mode=_nearest_mode)
             if len(output_image_list) <= ss:
                 output_shape = [batch_size, seg_chns]
                 output_shape += [int(_i * _z) for _i, _z in zip(image_size, z_scale)] if z_scale else list(image_size)
@@ -303,7 +308,7 @@ def sliding_window_inference(
                 new_tensor: Callable = torch.empty if non_blocking else torch.zeros  # type: ignore
                 output_image_list.append(new_tensor(output_shape, dtype=compute_dtype, device=device))
                 count_map_list.append(torch.zeros([1, 1] + output_shape[2:], dtype=compute_dtype, device=device))
-                w_t_ = w_t.to(device)
+                w_t_ = w_t_ss.to(device)
                 for __s in slices:
                     if z_scale is not None:
                         __s = tuple(slice(int(_si.start * z_s), int(_si.stop * z_s)) for _si, z_s in zip(__s, z_scale))
@@ -319,7 +324,7 @@ def sliding_window_inference(
                 else:
                     output_image_list[0][o_slice_idx] += sw_device_buffer[0].to(device=device)
             else:
-                sw_device_buffer[ss] *= w_t
+                sw_device_buffer[ss] *= w_t_ss
                 sw_device_buffer[ss] = sw_device_buffer[ss].to(device)
                 _compute_coords(unravel_slice, z_scale, output_image_list[ss], sw_device_buffer[ss])
         sw_device_buffer = []
