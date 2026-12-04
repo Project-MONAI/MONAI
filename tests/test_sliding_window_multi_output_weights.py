@@ -5,9 +5,10 @@
 # `w_t` inside the per-output loop, so a second output with a different resolution
 # got either a wrong (chained-interpolated) weight map or a shape-mismatch crash.
 
+from __future__ import annotations
+
 import unittest
 
-import numpy as np
 import torch
 
 from monai.inferers.utils import sliding_window_inference
@@ -18,16 +19,11 @@ class TestSlidingWindowMultiResolution(unittest.TestCase):
         x = torch.ones(1, 1, 16, 16)
 
         def predictor(patch):
-            return (
-                torch.ones(patch.shape[0], 1, 4, 4),
-                torch.ones(patch.shape[0], 1, 8, 8),
-            )
+            return (torch.ones(patch.shape[0], 1, 4, 4), torch.ones(patch.shape[0], 1, 8, 8))
 
         # Before the fix this raised RuntimeError due to w_t being 4x4 for the
         # second (8x8) output. After the fix both outputs blend correctly.
-        out = sliding_window_inference(
-            x, (8, 8), 2, predictor, overlap=0.5, mode="gaussian"
-        )
+        out = sliding_window_inference(x, (8, 8), 2, predictor, overlap=0.5, mode="gaussian")
         self.assertIsInstance(out, (tuple, list))
         self.assertEqual(tuple(out[0].shape), (1, 1, 16, 16))
         self.assertEqual(tuple(out[1].shape), (1, 1, 16, 16))
@@ -38,14 +34,9 @@ class TestSlidingWindowMultiResolution(unittest.TestCase):
         x = torch.ones(1, 1, 16, 16)
 
         def predictor(patch):
-            return {
-                "small": torch.ones(patch.shape[0], 1, 4, 4),
-                "full": torch.ones(patch.shape[0], 1, 8, 8),
-            }
+            return {"small": torch.ones(patch.shape[0], 1, 4, 4), "full": torch.ones(patch.shape[0], 1, 8, 8)}
 
-        out = sliding_window_inference(
-            x, (8, 8), 2, predictor, overlap=0.5, mode="gaussian"
-        )
+        out = sliding_window_inference(x, (8, 8), 2, predictor, overlap=0.5, mode="gaussian")
         self.assertIsInstance(out, dict)
         self.assertEqual(tuple(out["small"].shape), (1, 1, 16, 16))
         self.assertEqual(tuple(out["full"].shape), (1, 1, 16, 16))
