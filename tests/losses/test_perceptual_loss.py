@@ -27,6 +27,10 @@ TEST_CASES = [
     [{"network_type": "squeeze"}, (2, 1, 64, 64), (2, 1, 64, 64)],
     [{"network_type": "radimagenet_resnet50"}, (2, 1, 64, 64), (2, 1, 64, 64)],
     [{"network_type": "radimagenet_resnet50"}, (2, 3, 64, 64), (2, 3, 64, 64)],
+    [{"network_type": "vgg"}, (2, 1, 64, 64), (2, 1, 64, 64)],
+    [{"network_type": "alex"}, (2, 1, 64, 64), (2, 1, 64, 64)],
+    [{"network_type": "vgg", "is_fake_3d": True, "fake_3d_ratio": 0.1}, SHAPE1, SHAPE1],
+    [{"network_type": "alex", "is_fake_3d": True, "fake_3d_ratio": 0.1}, SHAPE1, SHAPE1],
     [{"network_type": "squeeze", "is_fake_3d": True, "fake_3d_ratio": 0.1}, SHAPE1, SHAPE1],
     [{"network_type": "radimagenet_resnet50", "is_fake_3d": True, "fake_3d_ratio": 0.1}, SHAPE1, SHAPE1],
     [{"network_type": "medicalnet_resnet10_23datasets", "is_fake_3d": False}, SHAPE1, SHAPE1],
@@ -64,6 +68,18 @@ class TestPerceptualLoss(unittest.TestCase):
             assert_allclose(result, torch.Tensor([0.0] * input_shape[1]))
         else:
             self.assertEqual(result, torch.Tensor([0.0]))
+
+    @parameterized.expand(TEST_CASES)
+    @skip_if_quick
+    def test_use_compile(self, input_param, input_shape, target_shape):
+        with skip_if_downloading_fails():
+            loss = PerceptualLoss(spatial_dims=len(input_shape) - 2, **input_param, use_compile=False)
+            compiled_loss = PerceptualLoss(spatial_dims=len(input_shape) - 2, **input_param, use_compile=True)
+        x, y = torch.randn(input_shape), torch.randn(target_shape)
+        torch.manual_seed(0)
+        compiled_output = compiled_loss(x, y)
+        torch.manual_seed(0)
+        assert_allclose(compiled_output, loss(x, y), rtol=1e-4)
 
     @skip_if_quick
     def test_different_shape(self):
