@@ -110,6 +110,12 @@ class TestComputeAbsoluteVolumeDifference(unittest.TestCase):
         result = compute_absolute_volume_difference(y_pred=y, y=y, ignore_empty=False)
         self.assertEqual(result.shape, torch.Size([4, 5]))
 
+    def test_empty_batch(self):
+        """An empty batch should give an empty result rather than an error."""
+        y = torch.zeros(0, 1, 4, 4)
+        result = compute_absolute_volume_difference(y_pred=y, y=y, ignore_empty=False)
+        self.assertEqual(result.shape, torch.Size([0, 1]))
+
     def test_large_float_volume_is_exact(self):
         """AVD stays exact for float32 masks with more than 2**24 voxels in a channel."""
         # float32 holds integers exactly only up to 2**24, so summing these masks in float32 reports 0 here
