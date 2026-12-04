@@ -324,8 +324,8 @@ jobs:
     #       keeps this job lean; and
     #   (2) nvsubquadratic 0.2.0 pins torch>=2.14.0,<2.15.0, which would otherwise upgrade/clash
     #       with the torch this job (and MONAI's matrix) installs.
-    # CUDA-required Hyena tests skip cleanly here; the GPU surface is covered by
-    # ``.github/workflows/pythonapp-hyena-gpu.yml``.
+    # CUDA-required Hyena tests skip cleanly here; the GPU surface is covered by full-dep-gpu-hyena in 
+    # ``.github/workflows/ci_tests_gpu.yml``.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: test_skip
