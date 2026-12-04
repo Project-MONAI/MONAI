@@ -194,7 +194,9 @@ class SplitLabeld(MapTransform):
                 others = torch.from_numpy(others)[None]
 
             label = mask.type(torch.uint8) if isinstance(mask, torch.Tensor) else mask
-            others = others.type(torch.uint8) if isinstance(others, torch.Tensor) else others
+            if isinstance(others, torch.Tensor):
+                # clamp so that more than 255 components do not wrap around to 0 (background) in uint8
+                others = others.clamp(max=255).type(torch.uint8)
 
             d[key] = label if isinstance(d[key], torch.Tensor) else convert_to_numpy(label)
             d[self.others] = others if isinstance(d[key], torch.Tensor) else convert_to_numpy(others)

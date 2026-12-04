@@ -303,6 +303,20 @@ class TestSplitLabelsd(unittest.TestCase):
         np.testing.assert_equal(result["others"], expected_others)
 
 
+    def test_min_area_many_components(self):
+        # 255 single-pixel components followed by one larger component: the large one gets label 256
+        label = np.zeros((1, 3, 600), dtype=np.uint8)
+        label[0, 0, 0 : 2 * 255 : 2] = 2
+        label[0, 0:2, 520:524] = 2
+        label[0, 2, 0] = 1
+        result = SplitLabeld(keys=["label"], mask_value="mask_value", min_area=2)(
+            {"label": label, "mask_value": 1, "others": None}
+        )
+        expected = np.zeros_like(label)
+        expected[0, 0:2, 520:524] = 1
+        np.testing.assert_equal(result["others"] > 0, expected > 0)
+
+
 class TestGuidanceSignal(unittest.TestCase):
 
     @parameterized.expand([GUIDANCE_TEST_CASE_1, GUIDANCE_TEST_CASE_2])
