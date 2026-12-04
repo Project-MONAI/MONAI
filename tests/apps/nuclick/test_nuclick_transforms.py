@@ -302,7 +302,6 @@ class TestSplitLabelsd(unittest.TestCase):
         np.testing.assert_equal(result["label"], (LABEL_5 == 1).astype(np.uint8))
         np.testing.assert_equal(result["others"], expected_others)
 
-
     def test_min_area_many_components(self):
         # 255 single-pixel components followed by one larger component: the large one gets label 256
         label = np.zeros((1, 3, 600), dtype=np.uint8)
