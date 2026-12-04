@@ -25,7 +25,9 @@ class TestSlidingWindowMultiResolution(unittest.TestCase):
         # second (8x8) output. After the fix both outputs blend correctly.
         out = sliding_window_inference(x, (8, 8), 2, predictor, overlap=0.5, mode="gaussian")
         self.assertIsInstance(out, (tuple, list))
-        self.assertEqual(tuple(out[0].shape), (1, 1, 16, 16))
+        # A 4x4 prediction from an 8x8 ROI keeps the 0.5 scale, so the small
+        # output is 8x8; the 8x8 prediction is at ROI resolution and stays 16x16.
+        self.assertEqual(tuple(out[0].shape), (1, 1, 8, 8))
         self.assertEqual(tuple(out[1].shape), (1, 1, 16, 16))
         self.assertTrue(torch.isfinite(out[0]).all())
         self.assertTrue(torch.isfinite(out[1]).all())
@@ -38,7 +40,7 @@ class TestSlidingWindowMultiResolution(unittest.TestCase):
 
         out = sliding_window_inference(x, (8, 8), 2, predictor, overlap=0.5, mode="gaussian")
         self.assertIsInstance(out, dict)
-        self.assertEqual(tuple(out["small"].shape), (1, 1, 16, 16))
+        self.assertEqual(tuple(out["small"].shape), (1, 1, 8, 8))
         self.assertEqual(tuple(out["full"].shape), (1, 1, 16, 16))
 
 
