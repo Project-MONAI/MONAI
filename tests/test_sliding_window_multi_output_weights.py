@@ -24,7 +24,10 @@ class TestSlidingWindowMultiResolution(unittest.TestCase):
             return patch[..., :4, :4].clone()
 
         def full(patch):
-            return patch[..., :8, :8].clone()
+            # Patch-specific offset: overlapping windows must predict different
+            # values for the same pixel, otherwise a wrong weight map cancels
+            # out in the blending/normalization ratio.
+            return (patch[..., :8, :8] + patch.mean(dim=(-2, -1), keepdim=True)).clone()
 
         def predictor(patch):
             return small(patch), full(patch)
