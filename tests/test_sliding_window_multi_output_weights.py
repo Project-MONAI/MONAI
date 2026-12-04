@@ -16,14 +16,23 @@ from monai.inferers.utils import sliding_window_inference
 
 class TestSlidingWindowMultiResolution(unittest.TestCase):
     def test_tuple_outputs_different_resolutions(self):
-        x = torch.ones(1, 1, 16, 16)
+        # Spatially varying input so that incorrect Gaussian weights produce
+        # different values, not just a wrong shape.
+        x = torch.arange(16 * 16, dtype=torch.float32).reshape(1, 1, 16, 16) / 255
+
+        def small(patch):
+            return patch[..., :4, :4].clone()
+
+        def full(patch):
+            return patch[..., :8, :8].clone()
 
         def predictor(patch):
-            return (torch.ones(patch.shape[0], 1, 4, 4), torch.ones(patch.shape[0], 1, 8, 8))
+            return small(patch), full(patch)
 
+        kwargs = dict(roi_size=(8, 8), sw_batch_size=2, overlap=0.5, mode="gaussian")
         # Before the fix this raised RuntimeError due to w_t being 4x4 for the
         # second (8x8) output. After the fix both outputs blend correctly.
-        out = sliding_window_inference(x, (8, 8), 2, predictor, overlap=0.5, mode="gaussian")
+        out = sliding_window_inference(x, predictor=predictor, **kwargs)
         self.assertIsInstance(out, (tuple, list))
         # A 4x4 prediction from an 8x8 ROI keeps the 0.5 scale, so the small
         # output is 8x8; the 8x8 prediction is at ROI resolution and stays 16x16.
@@ -31,6 +40,15 @@ class TestSlidingWindowMultiResolution(unittest.TestCase):
         self.assertEqual(tuple(out[1].shape), (1, 1, 16, 16))
         self.assertTrue(torch.isfinite(out[0]).all())
         self.assertTrue(torch.isfinite(out[1]).all())
+
+        # Blended values must match independent single-output inference; shape
+        # and finiteness alone cannot detect a wrong (chained-interpolated) map.
+        ref_small = sliding_window_inference(x, predictor=small, **kwargs)
+        ref_full = sliding_window_inference(x, predictor=full, **kwargs)
+        # Small floating-point differences come from a different accumulation
+        # order when several outputs are blended in one pass.
+        torch.testing.assert_close(out[0], ref_small, atol=2e-4, rtol=0)
+        torch.testing.assert_close(out[1], ref_full, atol=2e-4, rtol=0)
 
     def test_dict_outputs_different_resolutions(self):
         x = torch.ones(1, 1, 16, 16)
