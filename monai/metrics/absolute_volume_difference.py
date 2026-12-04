@@ -166,15 +166,42 @@ def compute_absolute_volume_difference(
     if y_pred.shape != y.shape:
         raise ValueError(f"y_pred and y should have the same shape, got {y_pred.shape} and {y.shape}.")
 
-    # sum over all spatial dimensions; keep batch (dim 0) and channel (dim 1)
-    reduce_axis = list(range(2, y_pred.ndim))
-    vol_pred = torch.sum(y_pred, dim=reduce_axis)  # [B, C]
-    vol_true = torch.sum(y, dim=reduce_axis)  # [B, C]
+    # count the voxels over all spatial dimensions; keep batch (dim 0) and channel (dim 1)
+    vol_pred = _count_voxels(y_pred)  # [B, C]
+    vol_true = _count_voxels(y)  # [B, C]
 
     avd = torch.abs(vol_pred - vol_true)  # [B, C]
+    if y_pred.is_floating_point() or y.is_floating_point():
+        # cast only the difference back, so the result keeps the input's floating dtype (at least float32)
+        avd = avd.to(torch.promote_types(torch.promote_types(y_pred.dtype, y.dtype), torch.float32))
 
     if ignore_empty:
         # mark cases with no ground-truth foreground as NaN
         avd = torch.where(vol_true > 0, avd, torch.tensor(float("nan"), device=avd.device))
 
     return avd
+
+
+def _count_voxels(x: torch.Tensor) -> torch.Tensor:
+    """
+    Sum ``x`` over its spatial dimensions so that voxel counts stay exact in large volumes.
+
+    float32 holds integers exactly only up to 2**24, so a single float32 sum over a larger channel rounds the
+    count, and the difference between two rounded counts can be wrong by several voxels. Floating inputs are
+    summed in chunks of at most 2**24 voxels, which is exact for 0/1 values and as fast as one sum, and the
+    chunk sums are added in float64. MPS has no float64, so there they are added in float32, which is exact
+    only up to 2**24. Integer and boolean inputs already sum exactly in int64.
+
+    Args:
+        x: tensor with shape BCHW[D].
+
+    Returns:
+        The sums with shape [B, C], in float64 (float32 on MPS) for floating inputs and int64 otherwise.
+    """
+    flat = x.reshape(x.shape[0], x.shape[1], -1)
+    if not x.is_floating_point():
+        return flat.sum(dim=-1)
+    # sum the chunks in at least float32: float16 holds integers exactly only up to 2048 and overflows above 65504
+    chunk_dtype = torch.promote_types(x.dtype, torch.float32)
+    chunk_sums = torch.stack([chunk.sum(dim=-1, dtype=chunk_dtype) for chunk in flat.split(2**24, dim=-1)], dim=-1)
+    return chunk_sums.to(torch.float32 if x.device.type == "mps" else torch.float64).sum(dim=-1)
