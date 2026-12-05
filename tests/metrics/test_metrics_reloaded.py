@@ -85,6 +85,38 @@ class TestMetricsReloaded(unittest.TestCase):
             result.detach().cpu().numpy(), expected_val, rtol=1e-5, err_msg=input_param["metric_name"]
         )
 
+    @parameterized.expand(
+        [
+            [{"metric_name": "Average Symmetric Surface Distance"}, 0.683247],
+            [{"metric_name": "Mean Average Surfance Distance"}, 0.683247],
+            [{"metric_name": "Hausdorff Distance"}, 2.236068],
+        ]
+    )
+    def test_binary_surface_distance_batched(self, input_param, expected_val):
+        # regression test: border/surface-distance metrics must be computed per
+        # batch item on the spatial dimensions only, so a batched input returns
+        # the same values as the spatial-only computation for each sample
+        def ellipsoid(centre, radii):
+            grids = np.indices((12, 12, 12), dtype=float)
+            centre = np.asarray(centre)[:, None, None, None]
+            radii = np.asarray(radii)[:, None, None, None]
+            return (((grids - centre) / radii) ** 2).sum(axis=0) <= 1.0
+
+        y = torch.from_numpy(ellipsoid((6, 6, 6), (4, 3, 3)).astype(float))
+        y_pred = torch.from_numpy(ellipsoid((7, 6, 5), (3, 3, 3)).astype(float))
+
+        # single sample, shape (1, 1, 12, 12, 12)
+        metric = MetricsReloadedBinary(**input_param)
+        result = metric(y_pred[None, None], y[None, None])
+        np.testing.assert_allclose(result.detach().cpu().numpy(), expected_val, rtol=1e-5)
+
+        # batch of two, second sample has identical masks (expected value 0)
+        metric = MetricsReloadedBinary(**input_param, reduction="none")
+        result = metric(torch.stack([y_pred, y])[:, None], torch.stack([y, y])[:, None])
+        np.testing.assert_allclose(
+            result.detach().cpu().numpy(), [[expected_val], [0.0]], rtol=1e-5, err_msg=input_param["metric_name"]
+        )
+
     @parameterized.expand(TEST_CASES_CATEGORICAL)
     def test_categorical(self, input_param, input_data, expected_val):
         metric = MetricsReloadedCategorical(**input_param)
