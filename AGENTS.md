@@ -62,12 +62,12 @@ version numbers into other files, link there instead.
 Verified in a fresh checkout of `dev` (Python 3.12, CPU-only PyTorch):
 
 ```bash
-pip install -e ".[testing]" pytest          # testing extra: formatters + parameterized; pytest is not in it
+pip install -e ".[testing]"                 # dev tools and test dependencies (black, isort, ruff, parameterized)
 ./runtests.sh --help                        # list every option of the test runner
 ./runtests.sh --setup                       # install git pre-commit hooks (black, isort, ruff, DCO check)
 ./runtests.sh --autofix                     # rewrites files: isort, black, ruff check --fix --unsafe-fixes
 ./runtests.sh --ruff                        # ruff checks only, a fast pre-push check
-python -m pytest tests/utils/test_look_up_option.py -q   # run a single test module
+python -m tests.utils.test_look_up_option   # run a single test module (tests are unittest-based)
 ```
 
 `--setup` pip-installs the development dependencies only when `pre-commit` is
