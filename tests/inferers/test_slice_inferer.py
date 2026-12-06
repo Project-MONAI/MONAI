@@ -11,7 +11,9 @@
 
 from __future__ import annotations
 
+import itertools
 import unittest
+from unittest.mock import patch
 
 import torch
 from parameterized import parameterized
@@ -23,6 +25,39 @@ TEST_CASES = ["0", "1", "2"]
 
 
 class TestSliceInferer(unittest.TestCase):
+
+    @parameterized.expand(itertools.product(range(3), ("constant", "gaussian"), (False, True)))
+    def test_cached_roi_weight_map(self, spatial_dim, mode, scale_output):
+        options = {"spatial_dim": spatial_dim, "roi_size": (4, 5), "sw_batch_size": 2, "overlap": 0.5, "mode": mode}
+        cached = SliceInferer(**options, cache_roi_weight_map=True)
+        uncached = SliceInferer(**options)
+
+        def predict(slices):
+            centered = slices - slices.mean(dim=(-2, -1), keepdim=True)
+            return centered.repeat_interleave(2, dim=-1) if scale_output else centered
+
+        volume = torch.arange(7 * 8 * 9, dtype=torch.float32).reshape(1, 1, 7, 8, 9)
+        for inputs in (volume, volume[:, :, :6, :7, :8]):
+            expected = uncached(inputs, predict)
+            with patch("monai.inferers.utils.compute_importance_map", side_effect=AssertionError("ROI cache not used")):
+                actual = cached(inputs, predict)
+            torch.testing.assert_close(actual, expected)
+
+    def test_cache_request_with_dynamic_roi(self):
+        with self.assertWarnsRegex(UserWarning, "cache is not created"):
+            inferer = SliceInferer(spatial_dim=2, roi_size=(-1, 5), cache_roi_weight_map=True)
+
+        volume = torch.arange(4 * 5 * 6, dtype=torch.float32).reshape(1, 1, 4, 5, 6)
+        torch.testing.assert_close(inferer(volume, torch.clone), volume)
+
+    def test_broadcastable_roi_weight_map(self):
+        inferer = SliceInferer(spatial_dim=0, roi_size=(4, 5))
+        weight_map = torch.arange(1, 5, dtype=torch.float32).reshape(1, 4, 1)
+        inferer.roi_weight_map = weight_map
+
+        volume = torch.arange(4 * 5 * 6, dtype=torch.float32).reshape(1, 1, 4, 5, 6)
+        torch.testing.assert_close(inferer(volume, torch.clone), volume)
+        self.assertIs(inferer.roi_weight_map, weight_map)
 
     @parameterized.expand(TEST_CASES)
     def test_shape(self, spatial_dim):

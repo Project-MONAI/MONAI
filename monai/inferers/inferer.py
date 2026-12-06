@@ -789,10 +789,19 @@ class SliceInferer(SlidingWindowInferer):
             raise ValueError("`spatial_dim` can only be `0, 1, 2` with `[H, W, D]` respectively.")
 
         # Check if ``roi_size`` tuple is 2D and ``inputs`` tensor is 3D
-        self.roi_size = ensure_tuple(self.roi_size)
         if len(self.orig_roi_size) == 2 and len(inputs.shape[2:]) == 3:
-            self.roi_size = list(self.orig_roi_size)
-            self.roi_size.insert(self.spatial_dim, 1)
+            previous_roi_size = ensure_tuple(self.roi_size)
+            roi_size = list(self.orig_roi_size)
+            roi_size.insert(self.spatial_dim, 1)
+            weight_map = self.roi_weight_map
+            if (
+                weight_map is not None
+                and weight_map.shape != tuple(roi_size)
+                and weight_map.shape in (self.orig_roi_size, previous_roi_size)
+            ):
+                # Align the cached slice weights with the singleton dimension in the window.
+                self.roi_weight_map = weight_map.reshape(roi_size)
+            self.roi_size = roi_size
         else:
             raise RuntimeError(
                 f"Currently, only 2D `roi_size` ({self.orig_roi_size}) with 3D `inputs` tensor (shape={inputs.shape}) is supported."
