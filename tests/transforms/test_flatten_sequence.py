@@ -23,11 +23,7 @@ class TestFlattenSequence(unittest.TestCase):
         self.transform = FlattenSequence()
 
     def test_flattens_lists_and_tuples_one_level(self):
-        cases = [
-            ([[1, 2], [3, 4]], [1, 2, 3, 4]),
-            (((1, 2), (3, 4)), [1, 2, 3, 4]),
-            ([[1, [2]], [3]], [1, [2], 3]),
-        ]
+        cases = [([[1, 2], [3, 4]], [1, 2, 3, 4]), (((1, 2), (3, 4)), [1, 2, 3, 4]), ([[1, [2]], [3]], [1, [2], 3])]
         for data, expected in cases:
             with self.subTest(data=data):
                 self.assertEqual(self.transform(data), expected)
