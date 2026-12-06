@@ -180,8 +180,10 @@ class MetricsReloadedBinary(MetricsReloadedWrapper):
 
             results.append(float(bpm.metrics[self.metric_name]()))
 
-        # Return the per-item results as a tensor, shape (batch, channel)
-        return torch.tensor(results, device=device).reshape(-1, 1)
+        # Return the per-item results as a tensor, shape (batch, channel).
+        # MetricsReloaded computes in float64, so keep float64 to preserve the
+        # dtype this method returned before the per-item computation.
+        return torch.tensor(results, dtype=torch.float64, device=device).reshape(-1, 1)
 
 
 class MetricsReloadedCategorical(MetricsReloadedWrapper):
