@@ -17,6 +17,7 @@ from __future__ import annotations
 from abc import abstractmethod
 from collections.abc import Callable, Iterable, Sequence
 from functools import partial
+from numbers import Real
 from typing import Any, cast
 from warnings import warn
 
@@ -43,6 +44,7 @@ skimage, _ = optional_import("skimage", "0.19.0", min_version)
 
 __all__ = [
     "RandGaussianNoise",
+    "RandNonCentralChiNoise",
     "RandRicianNoise",
     "ShiftIntensity",
     "RandShiftIntensity",
@@ -140,6 +142,171 @@ class RandGaussianNoise(RandomizableTransform):
         img, *_ = convert_data_type(img, dtype=self.dtype)
         noise, *_ = convert_to_dst_type(self.noise, img)
         return img + noise
+
+
+class RandNonCentralChiNoise(RandomizableTransform):
+    """
+    Add non-central chi noise to an image.
+
+    This distribution is the square root of the sum of squares of ``k`` (``degrees_of_freedom``)
+    independent Gaussian random variables with standard deviation ``std``, where one component
+    includes the signal (``img``). It generalizes Rician noise (``degrees_of_freedom=2``) to
+    multi-coil MRI magnitude reconstructions, where ``N`` independent quadrature receiver coils
+    correspond to ``degrees_of_freedom=2 * N`` (for example, ``degrees_of_freedom=64`` for a
+    32-channel head coil).
+
+    Note that in background regions (zero signal), the expected noise floor scales approximately as
+    ``sqrt(degrees_of_freedom) * std``, so ``std`` should be chosen accordingly when using large
+    ``degrees_of_freedom``.
+
+    Internally, sampling exploits the rotational invariance of isotropic Gaussians to draw only one
+    Gaussian array and (for ``degrees_of_freedom > 1``) one chi-square array (``chi2(k - 1)``),
+    requiring O(1) memory with respect to ``degrees_of_freedom``.
+
+    See: `Noncentral chi distribution <https://en.wikipedia.org/wiki/Noncentral_chi_distribution>`_
+    and `ISMRM 2024 <https://archive.ismrm.org/2024/3123_NZkvJdQat.html>`_.
+
+    Args:
+        prob: Probability to add non-central chi noise.
+        mean: Mean or "center" of the Gaussian noise distributions.
+        std: Standard deviation (spread) of the Gaussian noise distributions. Must be non-negative.
+        degrees_of_freedom: Number of Gaussian distributions (degrees of freedom, ``k >= 1``).
+            Defaults to 2 (Rician noise). For ``N`` quadrature MRI coils, use ``2 * N``
+            (e.g., 64 for 32 quadrature coils).
+        channel_wise: If True, treats each channel of the image separately.
+        relative: If True, the spread of the sampled Gaussian distributions will
+            be ``std`` times the standard deviation of the image or channel's intensity
+            histogram.
+        sample_std: If True, sample the spread of the Gaussian distributions
+            uniformly from 0 to ``std``.
+        dtype: Output data type; if None, same as input image. Defaults to ``np.float32``.
+
+    Raises:
+        ValueError: If ``degrees_of_freedom`` is not an integer >= 1, if ``std`` is negative,
+            or if ``mean`` or ``std`` are not numeric scalars when ``channel_wise=False``.
+    """
+
+    backend = [TransformBackends.TORCH, TransformBackends.NUMPY]
+
+    def __init__(
+        self,
+        prob: float = 0.1,
+        mean: Sequence[float] | float = 0.0,
+        std: Sequence[float] | float = 1.0,
+        degrees_of_freedom: int = 2,
+        channel_wise: bool = False,
+        relative: bool = False,
+        sample_std: bool = True,
+        dtype: DtypeLike = np.float32,
+    ) -> None:
+        RandomizableTransform.__init__(self, prob)
+        if (
+            isinstance(degrees_of_freedom, (bool, np.bool_))
+            or not isinstance(degrees_of_freedom, (int, np.integer))
+            or degrees_of_freedom < 1
+        ):
+            raise ValueError(f"degrees_of_freedom must be an integer >= 1, got {degrees_of_freedom}.")
+        if not channel_wise:
+            if isinstance(mean, (bool, np.bool_)) or not isinstance(mean, Real):
+                raise ValueError(f"If channel_wise is False, mean must be a float or int, got {type(mean)}.")
+            if isinstance(std, (bool, np.bool_)) or not isinstance(std, Real):
+                raise ValueError(f"If channel_wise is False, std must be a float or int, got {type(std)}.")
+            if std < 0:
+                raise ValueError(f"std must be non-negative, got {std}.")
+        else:
+            mean_vals = ensure_tuple(mean)
+            std_vals = ensure_tuple(std)
+            if not mean_vals or any(isinstance(m, (bool, np.bool_)) or not isinstance(m, Real) for m in mean_vals):
+                raise ValueError(f"mean must be a float, int, or non-empty sequence of numbers, got {mean}.")
+            if not std_vals or any(
+                isinstance(s, (bool, np.bool_)) or not isinstance(s, Real) or s < 0 for s in std_vals
+            ):
+                raise ValueError(f"std must be a non-negative float, int, or sequence of numbers, got {std}.")
+
+        self.mean = mean
+        self.std = std
+        self.degrees_of_freedom = int(degrees_of_freedom)
+        self.channel_wise = channel_wise
+        self.relative = relative
+        self.sample_std = sample_std
+        self.dtype = dtype
+
+    def _add_noise(self, img: torch.Tensor, mean: float, std: float, k: int) -> torch.Tensor:
+        """
+        Apply non-central chi noise to a single image or channel tensor.
+
+        Uses the exact distributional identity
+        ``sqrt((||m|| + _std * Z)^2 + _std^2 * W)``, where
+        ``||m|| = sqrt((img + mean)^2 + (k - 1) * mean^2)``,
+        ``Z ~ N(0, 1)``, and ``W ~ chi2(k - 1)`` (with ``W = 0`` for ``k = 1``).
+
+        Args:
+            img: Input image or channel tensor.
+            mean: Mean for the Gaussian noise distributions.
+            std: Standard deviation for the Gaussian noise distributions.
+            k: Degrees of freedom (number of Gaussian noise components).
+
+        Returns:
+            Tensor with non-central chi noise applied, preserving device, dtype, and MetaTensor metadata.
+        """
+        dtype_np = get_equivalent_dtype(img.dtype, np.ndarray)
+        im_shape = img.shape
+        _std = float(self.R.uniform(0, std)) if self.sample_std else float(std)
+
+        n1_np = self.R.normal(0.0, _std, size=im_shape).astype(dtype_np, copy=False)
+        n1 = torch.as_tensor(n1_np, device=img.device, dtype=img.dtype)
+        del n1_np
+        if mean == 0.0:
+            signal_sq = (img + n1) ** 2
+        else:
+            signal = torch.sqrt((img + mean) ** 2 + (k - 1) * (mean**2))
+            signal_sq = (signal + n1) ** 2
+        del n1
+
+        if k == 1:
+            return torch.sqrt(signal_sq)
+
+        chi2_np = self.R.chisquare(df=k - 1, size=im_shape)
+        chi2_np *= _std**2
+        chi2_scaled_np = chi2_np.astype(dtype_np, copy=False)
+        del chi2_np
+        chi2_scaled = torch.as_tensor(chi2_scaled_np, device=img.device, dtype=img.dtype)
+        return torch.sqrt(signal_sq + chi2_scaled)
+
+    def __call__(self, img: NdarrayOrTensor, randomize: bool = True) -> NdarrayOrTensor:
+        """
+        Apply the transform to ``img``.
+        """
+        img_t: torch.Tensor = convert_to_tensor(img, track_meta=get_track_meta(), dtype=self.dtype)
+        if randomize:
+            super().randomize(None)
+
+        if not self._do_transform:
+            return img_t
+
+        if self.channel_wise:
+            img_t = img_t.clone()
+            _mean = ensure_tuple_rep(self.mean, len(img_t))
+            _std = ensure_tuple_rep(self.std, len(img_t))
+            for i, d in enumerate(img_t):
+                channel_std = float((d if d.is_floating_point() else d.float()).std().item()) if self.relative else 1.0
+                img_t[i] = self._add_noise(
+                    d,
+                    mean=float(_mean[i]),
+                    std=float(_std[i]) * channel_std if self.relative else float(_std[i]),
+                    k=self.degrees_of_freedom,
+                )
+        else:
+            if isinstance(self.mean, (bool, np.bool_)) or not isinstance(self.mean, Real):
+                raise ValueError(f"If channel_wise is False, mean must be a float or int, got {type(self.mean)}.")
+            if isinstance(self.std, (bool, np.bool_)) or not isinstance(self.std, Real):
+                raise ValueError(f"If channel_wise is False, std must be a float or int, got {type(self.std)}.")
+            img_std = (
+                float((img_t if img_t.is_floating_point() else img_t.float()).std().item()) if self.relative else 1.0
+            )
+            std = float(self.std) * img_std if self.relative else float(self.std)
+            img_t = self._add_noise(img_t, mean=float(self.mean), std=std, k=self.degrees_of_freedom)
+        return img_t
 
 
 class RandRicianNoise(RandomizableTransform):
