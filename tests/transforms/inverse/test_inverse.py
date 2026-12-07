@@ -362,6 +362,7 @@ class TestInverse(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
+        cls.addClassCleanup(set_determinism, seed=None)
         set_determinism(seed=0)
 
         cls.base_data = {}
