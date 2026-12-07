@@ -18,7 +18,7 @@ from parameterized import parameterized
 
 from monai.transforms import RandCuCIM
 from monai.utils import optional_import, set_determinism
-from tests.test_utils import HAS_CUPY, skip_if_no_cuda
+from tests.test_utils import has_cupy, skip_if_no_cuda
 
 _, has_cut = optional_import("cucim.core.operations.expose.transform")
 cp, _ = optional_import("cupy")
@@ -75,7 +75,7 @@ TEST_CASE_RAND_ZOOM_2 = [
 
 
 @skip_if_no_cuda
-@unittest.skipUnless(HAS_CUPY, "CuPy is required.")
+@unittest.skipUnless(has_cupy(), "CuPy is required.")
 @unittest.skipUnless(has_cut, "cuCIM transforms are required.")
 class TestRandCuCIM(unittest.TestCase):
     @parameterized.expand(
