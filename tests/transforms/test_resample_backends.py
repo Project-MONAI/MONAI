@@ -37,16 +37,17 @@ DEVICES = [None, "cpu", "cuda"] if torch.cuda.is_available() else [None, "cpu"]
 
 def identity_cases(interps, dtype_pads, shapes):
     """[input_param, dtype, interp, padding, shape] for each combination; bicubic only supports 2D."""
-    return [
-        [dict(device=c["device"]), c["dtype_pad"][0], c["interp"], c["dtype_pad"][1], c["shape"]]
-        for c in dict_product(interp=interps, dtype_pad=dtype_pads, device=DEVICES, shape=shapes)
-        if c["interp"] != "bicubic" or len(c["shape"]) == 3
-    ]
+    for c in dict_product(interp=interps, dtype_pad=dtype_pads, device=DEVICES, shape=shapes):
+        if c["interp"] != "bicubic" or len(c["shape"]) == 3:
+            yield (dict(device=c["device"]), c["dtype_pad"][0], c["interp"], c["dtype_pad"][1], c["shape"])
 
 
-TEST_IDENTITY = identity_cases(
-    GridSampleMode if not USE_COMPILED else ("nearest", "bilinear"), GRID_DTYPE_PADS, [(1, 3, 4), (1, 3, 5, 8)]
-) + identity_cases(SplineMode if not USE_COMPILED else [], SPLINE_DTYPE_PADS, [(1, 20, 21), (1, 21, 23, 24)])
+GRID_INTERPS = GridSampleMode if not USE_COMPILED else ("nearest", "bilinear")
+SPLINE_INTERPS = SplineMode if not USE_COMPILED else []
+TEST_IDENTITY = [
+    *identity_cases(GRID_INTERPS, GRID_DTYPE_PADS, [(1, 3, 4), (1, 3, 5, 8)]),
+    *identity_cases(SPLINE_INTERPS, SPLINE_DTYPE_PADS, [(1, 20, 21), (1, 21, 23, 24)]),
+]
 
 
 class TestResampleBackends(unittest.TestCase):
