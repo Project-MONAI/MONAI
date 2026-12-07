@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import warnings
+from typing import TypeVar
 
 import torch
 from torch.utils.data import DataLoader as _TorchDataLoader
@@ -22,8 +23,10 @@ from monai.data.utils import list_data_collate, set_rnd, worker_init_fn
 
 __all__ = ["DataLoader"]
 
+T_co = TypeVar("T_co", covariant=True)
 
-class DataLoader(_TorchDataLoader):
+
+class DataLoader(_TorchDataLoader[T_co]):
     """
     Provides an iterable over the given `dataset`.  It inherits the PyTorch
     DataLoader and adds enhanced `collate_fn` and `worker_fn` by default.
@@ -66,6 +69,9 @@ class DataLoader(_TorchDataLoader):
             for i, batch in enumerate(dataloader):
                 print(epoch, i, batch.data.numpy().flatten().tolist())
 
+    Like :py:class:`torch.utils.data.DataLoader`, this class is generic in the type of a data item
+    of `dataset`, for example ``DataLoader[MyData]`` for a ``Dataset[MyData]``.
+
     Args:
         dataset: dataset from which to load the data.
         num_workers: how many subprocesses to use for data
@@ -76,7 +82,7 @@ class DataLoader(_TorchDataLoader):
         kwargs: other parameters for PyTorch DataLoader.
     """
 
-    def __init__(self, dataset: Dataset, num_workers: int = 0, **kwargs) -> None:
+    def __init__(self, dataset: Dataset[T_co], num_workers: int = 0, **kwargs) -> None:
         if num_workers == 0:
             # when num_workers > 0, random states are determined by worker_init_fn
             # this is to make the behavior consistent when num_workers == 0

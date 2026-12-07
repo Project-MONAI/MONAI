@@ -31,7 +31,7 @@ class AsymmetricFocalTverskyLoss(_Loss):
     Reimplementation of the Asymmetric Focal Tversky Loss described in:
 
     - "Unified Focal Loss: Generalising Dice and Cross Entropy-based Losses to Handle Class Imbalanced Medical Image Segmentation",
-    Michael Yeung, Computerized Medical Imaging and Graphics
+      Michael Yeung, Computerized Medical Imaging and Graphics
     """
 
     def __init__(
@@ -107,7 +107,7 @@ class AsymmetricFocalLoss(_Loss):
     Reimplementation of the Asymmetric Focal Loss described in:
 
     - "Unified Focal Loss: Generalising Dice and Cross Entropy-based Losses to Handle Class Imbalanced Medical Image Segmentation",
-    Michael Yeung, Computerized Medical Imaging and Graphics
+      Michael Yeung, Computerized Medical Imaging and Graphics
     """
 
     def __init__(
@@ -186,7 +186,7 @@ class AsymmetricUnifiedFocalLoss(_Loss):
     Reimplementation of the Asymmetric Unified Focal Tversky Loss described in:
 
     - "Unified Focal Loss: Generalising Dice and Cross Entropy-based Losses to Handle Class Imbalanced Medical Image Segmentation",
-    Michael Yeung, Computerized Medical Imaging and Graphics
+      Michael Yeung, Computerized Medical Imaging and Graphics
     """
 
     def __init__(
@@ -234,8 +234,8 @@ class AsymmetricUnifiedFocalLoss(_Loss):
         Args:
             y_pred : the shape should be BNH[WD], where N is the number of classes.
                 It only supports binary segmentation.
-                The input should be the original logits since it will be transformed by
-                    a sigmoid in the forward function.
+                The input should be the predicted probabilities, e.g. the output of
+                a sigmoid activation, in the range [0, 1].
             y_true : the shape should be BNH[WD], where N is the number of classes.
                 It only supports binary segmentation.
 
