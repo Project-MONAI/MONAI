@@ -102,3 +102,4 @@ Ask and answer questions over on [MONAI's GitHub Discussions tab](https://github
 - conda-forge: <https://anaconda.org/conda-forge/monai>
 - Weekly previews: <https://pypi.org/project/monai-weekly/>
 - Docker Hub: <https://hub.docker.com/r/projectmonai/monai>
+- PubMed Biomedical Literature MCP (zero-key AI research tool): <https://mcpstamp.com/free-servers/pubmed-biomedical-literature-mcp/> ([source](https://github.com/theluckystrike/pubmed-biomedical-literature-mcp))
