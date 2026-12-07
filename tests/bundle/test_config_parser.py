@@ -52,8 +52,8 @@ def _open_with_cp1252_default(file, mode="r", *args, **kwargs):
 def with_eof_input(func):
     """
     Run a debugger case in the test process with empty input, as a spawned worker would see it.
-    Errors are re-raised as ``RuntimeError`` with the formatted traceback, as ``TimedCall`` does, and the
-    previous trace function (e.g. coverage) is restored because ``pdb`` clears it on exit.
+    Errors are re-raised as ``RuntimeError`` with the formatted traceback and an exit returns ``None``, as with
+    ``TimedCall``, and the previous trace function (e.g. coverage) is restored because ``pdb`` clears it on exit.
     """
 
     @functools.wraps(func)
@@ -62,6 +62,8 @@ def with_eof_input(func):
         try:
             with mock.patch("sys.stdin", io.StringIO()), mock.patch("sys.stdout", io.StringIO()):
                 return func(*args, **kwargs)
+        except SystemExit:  # pdb exits at end of input from Python 3.14, which ended a worker with no result
+            return None
         except Exception as e:
             raise RuntimeError(traceback.format_exc()) from e
         finally:
