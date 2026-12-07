@@ -58,7 +58,7 @@ class TestToTensord(unittest.TestCase):
         assert_allclose(out_img, test_data["img"], type_test=False)
         self.assertEqual(out_img.ndim, 0)
 
-    @unittest.skipUnless(has_cupy, "CuPy is required.")
+    @unittest.skipUnless(has_cupy(), "CuPy is required.")
     def test_cupy(self):
         test_data = [[1, 2], [3, 4]]
         cupy_array = cp.ascontiguousarray(cp.asarray(test_data))

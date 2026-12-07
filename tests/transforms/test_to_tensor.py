@@ -47,7 +47,7 @@ class TestToTensor(unittest.TestCase):
         assert_allclose(result, test_data, type_test=False)
         self.assertEqual(result.ndim, 0)
 
-    @unittest.skipUnless(has_cupy, "CuPy is required.")
+    @unittest.skipUnless(has_cupy(), "CuPy is required.")
     def test_cupy(self):
         test_data = [[1, 2], [3, 4]]
         cupy_array = cp.ascontiguousarray(cp.asarray(test_data))

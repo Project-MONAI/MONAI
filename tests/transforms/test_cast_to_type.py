@@ -46,7 +46,7 @@ class TestCastToType(unittest.TestCase):
         self.assertEqual(result.dtype, get_equivalent_dtype(expected_type, type(result)))
 
     @parameterized.expand(TESTS_CUPY)
-    @unittest.skipUnless(has_cupy, "Requires CuPy")
+    @unittest.skipUnless(has_cupy(), "Requires CuPy")
     def test_type_cupy(self, out_dtype, input_data, expected_type):
         input_data = cp.asarray(input_data)
 

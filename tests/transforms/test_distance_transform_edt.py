@@ -168,7 +168,7 @@ class TestDistanceTransformEDT(unittest.TestCase):
 
     @parameterized.expand(TEST_CASES)
     @skip_if_no_cuda
-    @unittest.skipUnless(has_cupy, "CuPy is required.")
+    @unittest.skipUnless(has_cupy(), "CuPy is required.")
     @unittest.skipUnless(momorphology, "cuCIM transforms are required.")
     def test_cucim_transform(self, input, expected_output):
         input_ = torch.tensor(input, device="cuda")
@@ -178,7 +178,7 @@ class TestDistanceTransformEDT(unittest.TestCase):
 
     @parameterized.expand(SAMPLING_TEST_CASES)
     @skip_if_no_cuda
-    @unittest.skipUnless(has_cupy, "CuPy is required.")
+    @unittest.skipUnless(has_cupy(), "CuPy is required.")
     @unittest.skipUnless(momorphology, "cuCIM transforms are required.")
     def test_cucim_sampling(self, sampling, input, expected_output):
         input_ = torch.tensor(input, device="cuda")
@@ -188,7 +188,7 @@ class TestDistanceTransformEDT(unittest.TestCase):
 
     @parameterized.expand(RAISES_TEST_CASES)
     @skip_if_no_cuda
-    @unittest.skipUnless(has_cupy, "CuPy is required.")
+    @unittest.skipUnless(has_cupy(), "CuPy is required.")
     @unittest.skipUnless(momorphology, "cuCIM transforms are required.")
     def test_cucim_raises(self, raises):
         """Currently images of shape a certain shape are supported. This test checks for the according error message"""

@@ -63,7 +63,7 @@ TEST_CASE_ZOOM_1 = [
 
 
 @skip_if_no_cuda
-@unittest.skipUnless(has_cupy, "CuPy is required.")
+@unittest.skipUnless(has_cupy(), "CuPy is required.")
 @unittest.skipUnless(has_cut, "cuCIM transforms are required.")
 class TestCuCIMDict(unittest.TestCase):
     @parameterized.expand(

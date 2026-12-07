@@ -83,7 +83,7 @@ class TesSafeDtypeRange(unittest.TestCase):
                 self.assertEqual(result[0].dtype, _out_dtype)
 
     @parameterized.expand(TESTS_CUPY)
-    @unittest.skipUnless(has_cupy, "Requires CuPy")
+    @unittest.skipUnless(has_cupy(), "Requires CuPy")
     def test_type_cupy(self, in_image, im_out, out_dtype):
         in_image = cp.asarray(in_image)
         result = safe_dtype_range(in_image, dtype=out_dtype)
