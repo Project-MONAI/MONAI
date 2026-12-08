@@ -16,7 +16,7 @@ import unittest
 import numpy as np
 
 from monai.transforms import ShiftIntensity, StdShiftIntensity
-from monai.utils import dtype_numpy_to_torch
+from monai.utils import convert_to_numpy, dtype_numpy_to_torch
 from tests.test_utils import TEST_NDARRAYS, NumpyImageTestCase2D, assert_allclose
 
 
@@ -70,6 +70,18 @@ class TestStdShiftIntensity(NumpyImageTestCase2D):
             std_shifter = StdShiftIntensity(factor=factor, dtype=trans_dtype)
             result = std_shifter(image)
             np.testing.assert_equal(result.dtype, dtype_numpy_to_torch(trans_dtype))
+
+    def test_input_unchanged(self):
+        for p in TEST_NDARRAYS:
+            for nonzero in [True, False]:
+                for channel_wise in [True, False]:
+                    data = np.stack((np.asarray([[0.0, 1.0], [2.0, 4.0]]), np.asarray([[1.0, 0.0], [3.0, 9.0]])))
+                    image = p(data.astype(np.float32))
+                    std_shifter = StdShiftIntensity(factor=0.5, nonzero=nonzero, channel_wise=channel_wise)
+                    result = std_shifter(image)
+                    assert_allclose(image, data, type_test=False)
+                    assert_allclose(result, std_shifter(image), type_test=False)
+                    self.assertFalse(np.allclose(convert_to_numpy(result), data))
 
 
 if __name__ == "__main__":

@@ -105,6 +105,15 @@ class TestRandCoarseDropout(unittest.TestCase):
                     self.assertGreaterEqual(d, s)
                     self.assertLessEqual(d, m)
 
+    @parameterized.expand([[p, dh] for p in TEST_NDARRAYS for dh in (True, False)])
+    def test_input_unchanged(self, im_type, dropout_holes):
+        data = np.random.RandomState(0).rand(3, 8, 8).astype(np.float32)
+        im = im_type(data.copy())
+        dropout = RandCoarseDropout(holes=2, spatial_size=3, dropout_holes=dropout_holes, fill_value=(2, 3), prob=1.0)
+        dropout.set_random_state(seed=0)
+        dropout(im)
+        assert_allclose(im, data, type_test=False)
+
 
 if __name__ == "__main__":
     unittest.main()
