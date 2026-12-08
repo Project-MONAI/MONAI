@@ -65,6 +65,7 @@ class TimeLoggingTestResult(unittest.TextTestResult):
             signal.alarm(0)  # cancel any pending alarm
         elapsed = time.perf_counter() - self.start_time
         name = self.getDescription(test)
+        
         if "tests." in name:
             self.stream.write(f"Finished test: {name} ({elapsed:.03}s)\n")
             if name in results:
@@ -155,7 +156,7 @@ if __name__ == "__main__":
     # Get all test names (optionally from some path with some pattern)
     with PerfContext() as pc:
         # the files are searched from `tests/` folder, starting with `test_`
-        tests_path = Path(__file__).parent / args.path
+        tests_path = Path(__file__).resolve().parent.joinpath(args.path).resolve()
         cases=[]
 
         for test_file in tests_path.rglob("test_*.py"):
