@@ -755,8 +755,10 @@ class SliceInferer(SlidingWindowInferer):
     Args:
         spatial_dim: Spatial dimension over which the slice-by-slice inference runs on the 3D volume.
             For example ``0`` could slide over axial slices. ``1`` over coronal slices and ``2`` over sagittal slices.
-        args: other optional args to be passed to the `__init__` of base class SlidingWindowInferer.
-        kwargs: other optional keyword args to be passed to `__init__` of base class SlidingWindowInferer.
+        args: positional arguments passed to ``SlidingWindowInferer``, starting with ``roi_size``.
+            They follow ``spatial_dim``, for example ``SliceInferer(0, (64, 64))``.
+        kwargs: keyword arguments passed to ``SlidingWindowInferer``.
+            ``roi_size`` is required if not given in ``args``; all other arguments are optional.
 
     Note:
         ``roi_size`` in SliceInferer is expected to be a 2D tuple when a 3D volume is provided. This allows
