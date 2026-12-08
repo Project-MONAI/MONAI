@@ -65,13 +65,13 @@ class TimeLoggingTestResult(unittest.TextTestResult):
             signal.alarm(0)  # cancel any pending alarm
         elapsed = time.perf_counter() - self.start_time
         name = self.getDescription(test)
-        
+
         if "tests." in name:
             self.stream.write(f"Finished test: {name} ({elapsed:.03}s)\n")
             if name in results:
                 raise AssertionError(f"expected all keys to be unique, but {name} is duplicated")
             results[name] = elapsed
-        
+
         super().stopTest(test)
 
 
@@ -157,12 +157,12 @@ if __name__ == "__main__":
     with PerfContext() as pc:
         # the files are searched from `tests/` folder, starting with `test_`
         tests_path = Path(__file__).resolve().parent.joinpath(args.path).resolve()
-        cases=[]
+        cases = []
 
         for test_file in tests_path.rglob("test_*.py"):
-            test_file=str(test_file.relative_to(tests_path).as_posix())
+            test_file = str(test_file.relative_to(tests_path).as_posix())
             if re.search(args.pattern, test_file[:-3]):
-                case_str=f"tests.{test_file[:-3].replace('/', '.')}"
+                case_str = f"tests.{test_file[:-3].replace('/', '.')}"
                 cases.append(case_str)
                 print(f"Adding file: {test_file} -> {case_str}")
             else:
