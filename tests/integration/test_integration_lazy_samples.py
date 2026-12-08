@@ -26,7 +26,7 @@ import monai.transforms as mt
 from monai.data import create_test_image_3d, decollate_batch
 from monai.transforms.utils import has_status_keys
 from monai.utils import TraceStatusKeys, set_determinism
-from tests.test_utils import HAS_CUPY, DistTestCase, skip_if_quick
+from tests.test_utils import DistTestCase, has_cupy, skip_if_quick
 
 
 def _no_op(x):
@@ -38,7 +38,7 @@ def run_training_test(root_dir, device="cuda:0", cachedataset=0, readers=(None, 
     images = sorted(glob(os.path.join(root_dir, "img*.nii.gz")))
     segs = sorted(glob(os.path.join(root_dir, "seg*.nii.gz")))
     train_files = [{"img": img, "seg": seg} for img, seg in zip(images[:20], segs[:20])]
-    device = "cuda:0" if HAS_CUPY and torch.cuda.is_available() else "cpu"  # mode 0 and cuda requires CUPY
+    device = "cuda:0" if has_cupy() and torch.cuda.is_available() else "cpu"  # mode 0 and cuda requires CUPY
     num_workers = 0 if torch.cuda.is_available() else num_workers
 
     # define transforms for image and segmentation
