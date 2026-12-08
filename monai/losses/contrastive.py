@@ -39,7 +39,7 @@ class ContrastiveLoss(_Loss):
     """
 
     def __init__(
-        self, temperature: float = 0.5, batch_size: int = -1, *, compute_dtype: torch.dtype | None = None
+        self, temperature: float = 0.5, batch_size: int = -1, compute_dtype: torch.dtype | None = None
     ) -> None:
         """
         Args:
