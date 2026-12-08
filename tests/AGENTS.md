@@ -19,9 +19,11 @@ need a distributed, GPU-based environment; integration tests are named
 - Slow tests are skipped in quick runs with the `skip_if_quick` decorator
   from `tests/test_utils.py`. Mark genuinely slow tests instead of shrinking
   them until they stop testing anything.
-- Do not commit test images or other binary data. Small inputs are generated
-  in code; real data is fetched through the `tests.utils` helpers from the
-  MONAI-extra-test-data releases (see `CONTRIBUTING.md`, "Testing data").
+- Do not add test images or other binary data. Small inputs are generated in
+  code; real data is fetched through the `tests.test_utils` helpers from the
+  MONAI-extra-test-data releases (`CONTRIBUTING.md`, "Testing data"). The
+  binaries already tracked under `tests/testing_data` are existing fixtures
+  with tests pointing at them, so do not remove them as cleanup.
 - Prefer `parameterized.expand` case tables over copy-pasted test methods,
   and assert on values, not only on output shapes: shape-only tests keep
   passing when the numbers go wrong.
