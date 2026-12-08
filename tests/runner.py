@@ -48,24 +48,29 @@ class TimeLoggingTestResult(unittest.TextTestResult):
 
     def startTest(self, test):  # noqa: N802
         """Start timer, print test name, do normal test."""
-        self.start_time = time.time()
+        self.start_time = time.perf_counter()
         name = self.getDescription(test)
-        self.stream.write(f"Starting test: {name}...\n")
-        if _SIGALRM_AVAILABLE and self.timeout > 0:
-            signal.signal(signal.SIGALRM, _alarm_handler)
-            signal.alarm(self.timeout)
+
+        if "tests." in name:  # exclude anything not in tests package, eg. synthetic tests like _FailedTest
+            self.stream.write(f"Starting test: {name}...\n")
+            if _SIGALRM_AVAILABLE and self.timeout > 0:
+                signal.signal(signal.SIGALRM, _alarm_handler)
+                signal.alarm(self.timeout)
+
         super().startTest(test)
 
     def stopTest(self, test):  # noqa: N802
         """On test end, get time, print, store and do normal behaviour."""
         if _SIGALRM_AVAILABLE and self.timeout > 0:
             signal.alarm(0)  # cancel any pending alarm
-        elapsed = time.time() - self.start_time
+        elapsed = time.perf_counter() - self.start_time
         name = self.getDescription(test)
-        self.stream.write(f"Finished test: {name} ({elapsed:.03}s)\n")
-        if name in results:
-            raise AssertionError(f"expected all keys to be unique, but {name} is duplicated")
-        results[name] = elapsed
+        if "tests." in name:
+            self.stream.write(f"Finished test: {name} ({elapsed:.03}s)\n")
+            if name in results:
+                raise AssertionError(f"expected all keys to be unique, but {name} is duplicated")
+            results[name] = elapsed
+        
         super().stopTest(test)
 
 
@@ -151,25 +156,22 @@ if __name__ == "__main__":
     with PerfContext() as pc:
         # the files are searched from `tests/` folder, starting with `test_`
         tests_path = Path(__file__).parent / args.path
-        files = {
-            file.relative_to(tests_path).as_posix()
-            for file in tests_path.rglob("test_*py")
-            if re.search(args.pattern, file.name[:-3])
-        }
-        print(files)
-        cases = []
-        for test_module in tests_path.rglob("test_*py"):
-            test_file = str(test_module.relative_to(tests_path).as_posix())
-            case_str = test_file.replace("/", ".")[:-3]
-            case_str = f"tests.{case_str}"
-            if test_file in files:
+        cases=[]
+
+        for test_file in tests_path.rglob("test_*.py"):
+            test_file=str(test_file.relative_to(tests_path).as_posix())
+            if re.search(args.pattern, test_file[:-3]):
+                case_str=f"tests.{test_file[:-3].replace('/', '.')}"
                 cases.append(case_str)
+                print(f"Adding file: {test_file} -> {case_str}")
             else:
-                print(f"monai test runner: excluding {test_module.name}")
-        print(cases)
+                print(f"Excluding: {test_file}")
+
+        print(f"Total found test files: {len(cases)}", flush=True)
         tests = unittest.TestLoader().loadTestsFromNames(cases)
+
     discovery_time = pc.total_time
-    print(f"time to discover tests: {discovery_time}s, total cases: {tests.countTestCases()}.")
+    print(f"Time to discover tests: {discovery_time}s, total cases: {tests.countTestCases()}.")
 
     if args.timeout > 0:
         if _SIGALRM_AVAILABLE:
@@ -181,6 +183,9 @@ if __name__ == "__main__":
     test_runner = unittest.runner.TextTestRunner(
         resultclass=TimeLoggingTestResult, verbosity=args.verbosity, failfast=args.failfast
     )
+
+    print("Starting tests...", flush=True)
+
     # Use try catches to print the current results if encountering exception or keyboard interruption
     try:
         test_result = test_runner.run(tests)
