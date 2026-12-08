@@ -93,17 +93,36 @@ class TestMetricsReloaded(unittest.TestCase):
 
     @parameterized.expand(
         [
-            [{"metric_name": "Average Symmetric Surface Distance"}, 0.683247, 0.0],
-            [{"metric_name": "Mean Average Surfance Distance"}, 0.683247, 0.0],
-            [{"metric_name": "Hausdorff Distance"}, 2.236068, 0.0],
-            [{"metric_name": "Normalised Surface Distance"}, 0.85, 1.0],
-            [{"metric_name": "Boundary IoU"}, 0.25, 1.0],
+            [
+                {"metric_name": "Average Symmetric Surface Distance"},
+                0.683247,
+                0.0,
+                SurfaceDistanceMetric(include_background=True, symmetric=True, reduction="none"),
+            ],
+            [{"metric_name": "Mean Average Surfance Distance"}, 0.683247, 0.0, None],
+            [
+                {"metric_name": "Hausdorff Distance"},
+                2.236068,
+                0.0,
+                HausdorffDistanceMetric(include_background=True, reduction="none"),
+            ],
+            # the MetricsReloaded NSD uses a tolerance of tau=1 by default
+            [
+                {"metric_name": "Normalised Surface Distance"},
+                0.85,
+                1.0,
+                SurfaceDiceMetric(class_thresholds=[1.0], include_background=True, reduction="none"),
+            ],
+            [{"metric_name": "Boundary IoU"}, 0.25, 1.0, None],
         ]
     )
-    def test_binary_surface_distance_batched(self, input_param, expected_val, identical_val):
+    def test_binary_surface_distance_batched(self, input_param, expected_val, identical_val, native_metric):
         # regression test: border/surface-distance metrics must be computed per
         # batch item on the spatial dimensions only, so a batched input returns
-        # the same values as the spatial-only computation for each sample
+        # the same values as the spatial-only computation for each sample.
+        # Where a MONAI native metric implements the same definition, the
+        # result is also checked against it, independent of the hard-coded
+        # expected value.
         def ellipsoid(centre, radii):
             grids = np.indices((12, 12, 12), dtype=float)
             centre = np.asarray(centre)[:, None, None, None]
@@ -122,62 +141,29 @@ class TestMetricsReloaded(unittest.TestCase):
 
         # batch of two, second sample has identical masks
         metric = MetricsReloadedBinary(**input_param, reduction="none")
-        result = metric(torch.stack([y_pred, y])[:, None], torch.stack([y, y])[:, None])
+        batch_result = metric(torch.stack([y_pred, y])[:, None], torch.stack([y, y])[:, None])
         np.testing.assert_allclose(
-            result.detach().cpu().numpy(),
+            batch_result.detach().cpu().numpy(),
             [[expected_val], [identical_val]],
             rtol=1e-5,
             err_msg=input_param["metric_name"],
         )
 
-    @parameterized.expand(
-        [
-            [{"metric_name": "Average Symmetric Surface Distance"}, 0.0],
-            [{"metric_name": "Hausdorff Distance"}, 0.0],
-            [{"metric_name": "Normalised Surface Distance"}, 1.0],
-        ]
-    )
-    def test_binary_surface_distance_native_reference(self, input_param, identical_val):
-        # the expected values come from MONAI's native metrics, independent
-        # implementations of the same definitions, instead of hard-coded numbers
-        def ellipsoid(centre, radii):
-            grids = np.indices((12, 12, 12), dtype=float)
-            centre = np.asarray(centre)[:, None, None, None]
-            radii = np.asarray(radii)[:, None, None, None]
-            return (((grids - centre) / radii) ** 2).sum(axis=0) <= 1.0
-
-        y = torch.from_numpy(ellipsoid((6, 6, 6), (4, 3, 3)).astype(float))
-        y_pred = torch.from_numpy(ellipsoid((7, 6, 5), (3, 3, 3)).astype(float))
-
-        native_metrics = {
-            "Average Symmetric Surface Distance": SurfaceDistanceMetric(
-                include_background=True, symmetric=True, reduction="none"
-            ),
-            "Hausdorff Distance": HausdorffDistanceMetric(include_background=True, reduction="none"),
-            # the MetricsReloaded NSD uses a tolerance of tau=1 by default
-            "Normalised Surface Distance": SurfaceDiceMetric(
-                class_thresholds=[1.0], include_background=True, reduction="none"
-            ),
-        }
-        expected_val = native_metrics[input_param["metric_name"]](y_pred[None, None], y[None, None])
-
-        # single sample, shape (1, 1, 12, 12, 12)
-        metric = MetricsReloadedBinary(**input_param)
-        result = metric(y_pred[None, None], y[None, None])
-        np.testing.assert_allclose(
-            result.detach().cpu().numpy(),
-            expected_val.detach().cpu().numpy(),
-            rtol=1e-5,
-            err_msg=input_param["metric_name"],
-        )
-
-        # batch of two, second sample has identical masks
-        metric = MetricsReloadedBinary(**input_param, reduction="none")
-        result = metric(torch.stack([y_pred, y])[:, None], torch.stack([y, y])[:, None])
-        expected_batch = torch.cat([expected_val.reshape(1, 1), torch.full((1, 1), identical_val)])
-        np.testing.assert_allclose(
-            result.detach().cpu().numpy(), expected_batch.numpy(), rtol=1e-5, err_msg=input_param["metric_name"]
-        )
+        if native_metric is not None:
+            native_val = native_metric(y_pred[None, None], y[None, None])
+            np.testing.assert_allclose(
+                result.detach().cpu().numpy(),
+                native_val.detach().cpu().numpy(),
+                rtol=1e-5,
+                err_msg=input_param["metric_name"],
+            )
+            expected_batch = torch.cat([native_val.reshape(1, 1), torch.full((1, 1), identical_val)])
+            np.testing.assert_allclose(
+                batch_result.detach().cpu().numpy(),
+                expected_batch.numpy(),
+                rtol=1e-5,
+                err_msg=input_param["metric_name"],
+            )
 
     @parameterized.expand(TEST_CASES_CATEGORICAL)
     def test_categorical(self, input_param, input_data, expected_val):
