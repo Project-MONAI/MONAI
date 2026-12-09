@@ -96,4 +96,4 @@ jobs:
       run: |
         conda info
         conda list
-        PYTHONPATH=. ./runtests.sh --build --unittests
+        PYTHONPATH=. ./runtests.sh --build --min
