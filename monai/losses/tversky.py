@@ -96,6 +96,13 @@ class TverskyLoss(_Loss):
             raise TypeError(f"other_act must be None or callable but is {type(other_act).__name__}.")
         if int(sigmoid) + int(softmax) + int(other_act is not None) > 1:
             raise ValueError("Incompatible values: more than 1 of [sigmoid=True, softmax=True, other_act is not None].")
+        if not (alpha >= 0) or alpha == float("inf") or not (beta >= 0) or beta == float("inf"):
+            raise ValueError(f"alpha and beta must be non-negative finite values, got alpha={alpha}, beta={beta}.")
+        if alpha == 0 and beta == 0:
+            raise ValueError(
+                "alpha and beta must not both be zero: with alpha=beta=0 the Tversky index is 1 "
+                "for every prediction and the loss is always zero."
+            )
         self.include_background = include_background
         self.to_onehot_y = to_onehot_y
         self.sigmoid = sigmoid
