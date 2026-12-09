@@ -395,9 +395,9 @@ class TestFocalLoss(unittest.TestCase):
         target = torch.randint(0, num_classes, (batch_size, 1, *spatial_dims), device=device)
 
         if include_background:
-            alpha_seq = [0.1, 0.5, 2.0]
+            alpha_seq = [0.1, 0.5, 0.9]
         else:
-            alpha_seq = [0.5, 2.0]
+            alpha_seq = [0.5, 0.9]
 
         loss_func = FocalLoss(
             to_onehot_y=True,
@@ -429,6 +429,11 @@ class TestFocalLossInvalidParams(unittest.TestCase):
     def test_invalid_alpha(self, alpha):
         with self.assertRaisesRegex(ValueError, "alpha must be"):
             FocalLoss(alpha=alpha)
+
+    @parameterized.expand([(np.float32(0.5),), (torch.tensor(0.5),), (np.array(0.5),)])
+    def test_valid_scalar_alpha(self, alpha):
+        loss = FocalLoss(alpha=alpha)
+        self.assertIsNotNone(loss.alpha)
 
 
 if __name__ == "__main__":
