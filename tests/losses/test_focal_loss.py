@@ -417,5 +417,19 @@ class TestFocalLoss(unittest.TestCase):
         )
 
 
+class TestFocalLossInvalidParams(unittest.TestCase):
+    """Invalid gamma/alpha must raise instead of silently giving a negative loss."""
+
+    @parameterized.expand([(-1.0,), (float("nan"),), (float("inf"),)])
+    def test_invalid_gamma(self, gamma):
+        with self.assertRaisesRegex(ValueError, "gamma must be"):
+            FocalLoss(gamma=gamma)
+
+    @parameterized.expand([(-0.5,), (1.5,), (2.0,), (float("nan"),), ([0.5, 1.5],), ([-0.1, 0.5],)])
+    def test_invalid_alpha(self, alpha):
+        with self.assertRaisesRegex(ValueError, "alpha must be"):
+            FocalLoss(alpha=alpha)
+
+
 if __name__ == "__main__":
     unittest.main()

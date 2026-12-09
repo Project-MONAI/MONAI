@@ -116,6 +116,12 @@ class FocalLoss(_Loss):
             >>> fl(pred, grnd)
         """
         super().__init__(reduction=LossReduction(reduction).value)
+        if not (gamma >= 0) or gamma == float("inf"):
+            raise ValueError(f"gamma must be a non-negative finite value, got {gamma}.")
+        if alpha is not None:
+            alpha_values = [alpha] if isinstance(alpha, (float, int)) else list(alpha)  # type: ignore[arg-type]
+            if any(not (0 <= float(a) <= 1) for a in alpha_values):
+                raise ValueError(f"alpha must be in the range [0, 1], got {alpha}.")
         self.include_background = include_background
         self.to_onehot_y = to_onehot_y
         self.gamma = gamma
