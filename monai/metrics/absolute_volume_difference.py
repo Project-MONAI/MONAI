@@ -152,7 +152,10 @@ def compute_absolute_volume_difference(
             Defaults to ``True``.
 
     Returns:
-        AVD per batch item and per class, shape ``[batch_size, num_classes]``.
+        AVD per batch item and per class, shape ``[batch_size, num_classes]``. The volumes are counted
+        exactly, and the difference is returned as int64 for integer and boolean inputs and in the
+        inputs' floating dtype (at least float32) otherwise. A float32 result represents differences
+        above 2**24 voxels to the nearest float32 value, a relative error below 1e-7.
 
     Raises:
         ValueError: when ``y_pred`` and ``y`` have different shapes.
@@ -175,7 +178,8 @@ def compute_absolute_volume_difference(
 
     avd = torch.abs(vol_pred - vol_true)  # [B, C]
     if y_pred.is_floating_point() or y.is_floating_point():
-        # cast only the difference back, so the result keeps the input's floating dtype (at least float32)
+        # cast only the difference back, so the result keeps the input's floating dtype (at least float32);
+        # the counts were exact, so a float32 result only rounds differences above 2**24, see Returns
         avd = avd.to(torch.promote_types(torch.promote_types(y_pred.dtype, y.dtype), torch.float32))
     avd = avd.to(y_pred.device)
 
