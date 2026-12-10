@@ -87,5 +87,37 @@ class TestSliceInfererCond(unittest.TestCase):
         result = inferer(input_volume, model, condition=condition_volume)
 
 
+class TestSliceInfererArgsKwargs(unittest.TestCase):
+    """Extra ``*args``/``**kwargs`` passed to the inferer must reach the network (#9347)."""
+
+    def test_kwargs_forwarded(self):
+        class Net(torch.nn.Module):
+            def forward(self, x, offset=0):
+                return x + offset
+
+        inputs = torch.ones(1, 1, 9, 9, 9)
+        out = SliceInferer(roi_size=(2, 2))(inputs, network=Net(), offset=1)
+        self.assertEqual(out.unique().tolist(), [2.0])
+
+    def test_args_forwarded(self):
+        class Net(torch.nn.Module):
+            def forward(self, x, offset=0):
+                return x + offset
+
+        inputs = torch.ones(1, 1, 9, 9, 9)
+        out = SliceInferer(roi_size=(2, 2))(inputs, Net(), 1)
+        self.assertEqual(out.unique().tolist(), [2.0])
+
+    def test_kwargs_forwarded_with_condition(self):
+        class Net(torch.nn.Module):
+            def forward(self, x, condition=None, offset=0):
+                return x + condition + offset
+
+        inputs = torch.ones(1, 1, 9, 9, 9)
+        condition = torch.ones(1, 1, 9, 9, 9)
+        out = SliceInferer(roi_size=(2, 2))(inputs, network=Net(), condition=condition, offset=1)
+        self.assertEqual(out.unique().tolist(), [3.0])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -803,24 +803,18 @@ class SliceInferer(SlidingWindowInferer):
         if condition is not None and condition.shape != inputs.shape:
             raise ValueError(f"`condition` must match shape of `inputs` ({inputs.shape}), but got {condition.shape}")
 
-        # check if there is a conditioning signal
-        if condition is not None:
-            return super().__call__(
-                inputs=inputs,
-                network=lambda x, *args, **kwargs: self.network_wrapper(network, x, *args, **kwargs),
-                condition=condition,
-            )
-        else:
-            return super().__call__(
-                inputs=inputs, network=lambda x, *args, **kwargs: self.network_wrapper(network, x, *args, **kwargs)
-            )
+        # forward `*args`/`**kwargs` (including `condition`, if any) to the base class,
+        # which pops `condition` and passes the rest on to `network` for each patch.
+        return super().__call__(
+            inputs, lambda x, *args, **kwargs: self.network_wrapper(network, x, *args, **kwargs), *args, **kwargs
+        )
 
     def network_wrapper(
         self,
         network: Callable[..., torch.Tensor | Sequence[torch.Tensor] | dict[Any, torch.Tensor]],
         x: torch.Tensor,
-        condition: torch.Tensor | None = None,
         *args: Any,
+        condition: torch.Tensor | None = None,
         **kwargs: Any,
     ) -> torch.Tensor | tuple[torch.Tensor, ...] | dict[Any, torch.Tensor]:
         """
