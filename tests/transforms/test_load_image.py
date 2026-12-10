@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 import shutil
 import tempfile
@@ -26,7 +27,7 @@ from parameterized import parameterized
 from PIL import Image
 
 from monai.apps import download_and_extract
-from monai.data import ImageReader, NibabelReader, PydicomReader
+from monai.data import ImageReader, NibabelReader, PILReader, PydicomReader
 from monai.data.meta_obj import get_track_meta, set_track_meta
 from monai.data.meta_tensor import MetaTensor
 from monai.transforms import LoadImage
@@ -84,6 +85,41 @@ class _FallbackReader(ImageReader):
 
     def get_data(self, _img):
         return np.zeros((1, 1)), {"name": "fallback"}
+
+
+class _CloseableHandle:
+    def __init__(self, fail_on_close: bool = False):
+        self.closed = False
+        self.fail_on_close = fail_on_close
+
+    def close(self):
+        self.closed = True
+        if self.fail_on_close:
+            raise OSError("close failed")
+
+
+class _IterableCloseableHandle(_CloseableHandle):
+    """Mimics iterable handle types such as cuCIM's CuImage."""
+
+    def __iter__(self):
+        return iter((1, 2, 3))
+
+
+class _CloseableReader(ImageReader):
+    def __init__(self, handles, raise_in_get_data: bool = False):
+        self.handles = handles
+        self.raise_in_get_data = raise_in_get_data
+
+    def verify_suffix(self, _filename):
+        return True
+
+    def read(self, _data, **_kwargs):
+        return self.handles
+
+    def get_data(self, _img):
+        if self.raise_in_get_data:
+            raise RuntimeError("get_data failed")
+        return np.ones((2, 2), dtype=np.float32), {"name": "closeable"}
 
 
 TEST_CASE_1 = [{}, ["test_image.nii.gz"], (32, 32, 32)]
@@ -223,6 +259,42 @@ class TestLoadImageReaderSelection(unittest.TestCase):
 
             self.assertEqual(len(caught), 0)
             self.assertFalse(_FallbackReader.read_called)
+
+
+class TestLoadImageHandleCleanup(unittest.TestCase):
+    def test_closes_single_handle(self):
+        handle = _CloseableHandle()
+        out = LoadImage(reader=_CloseableReader(handle), image_only=True)("dummy.img")
+        self.assertTrue(handle.closed)
+        self.assertTupleEqual(out.shape, (2, 2))
+
+    def test_closes_all_handles_in_list_even_if_one_close_fails(self):
+        handles = [_CloseableHandle(fail_on_close=True), _CloseableHandle()]
+        out = LoadImage(reader=_CloseableReader(handles), image_only=True)(["a.img", "b.img"])
+        self.assertTrue(all(h.closed for h in handles))
+        self.assertTupleEqual(out.shape, (2, 2))
+
+    def test_closes_handle_when_get_data_raises(self):
+        handle = _CloseableHandle()
+        with self.assertRaisesRegex(RuntimeError, "get_data failed"):
+            LoadImage(reader=_CloseableReader(handle, raise_in_get_data=True), image_only=True)("dummy.img")
+        self.assertTrue(handle.closed)
+
+    def test_closes_iterable_handle_without_unpacking(self):
+        handle = _IterableCloseableHandle()
+        out = LoadImage(reader=_CloseableReader(handle), image_only=True)("dummy.img")
+        self.assertTrue(handle.closed)
+        self.assertTupleEqual(out.shape, (2, 2))
+
+    def test_does_not_close_caller_owned_stream(self):
+        for reader in (PILReader(), PILReader(converter=lambda im: (im.load(), im)[1])):
+            buf = io.BytesIO()
+            Image.fromarray(np.full((4, 4), 7, dtype=np.uint8)).save(buf, format="PNG")
+            buf.seek(0)
+            out = LoadImage(reader=reader, expanduser=False, image_only=True)([buf])
+            self.assertFalse(buf.closed)
+            self.assertTupleEqual(out.shape, (4, 4))
+            self.assertTrue(torch.all(out == 7))
 
 
 @unittest.skipUnless(has_itk, "itk not installed")

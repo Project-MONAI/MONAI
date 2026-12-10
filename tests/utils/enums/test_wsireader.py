@@ -11,12 +11,13 @@
 
 from __future__ import annotations
 
-import gc
 import os
 import unittest
+import warnings
 from pathlib import Path
 from typing import Any
 from unittest import skipUnless
+from unittest.mock import patch
 
 import numpy as np
 import torch
@@ -24,8 +25,8 @@ from parameterized import parameterized
 
 from monai.config import PathLike
 from monai.data import DataLoader, Dataset
-from monai.data.wsi_reader import WSIReader
-from monai.transforms import Compose, LoadImaged, ToTensord
+from monai.data.wsi_reader import WSIReader, _close_wsi_list
+from monai.transforms import Compose, LoadImage, LoadImaged, ToTensord
 from monai.utils import first, optional_import
 from monai.utils.enums import PostFix, WSIPatchKeys
 from tests.test_utils import (
@@ -475,25 +476,6 @@ class WSIReaderTests:
     class Tests(unittest.TestCase):
         backend = None
 
-        @classmethod
-        def tearDownClass(cls):
-            gc.collect()
-            super().tearDownClass()
-
-        def tearDown(self):
-            """
-            Force deterministic cleanup of any backend WSI handles.
-
-            ``LoadImage`` calls ``reader.read`` and then discards the returned object after ``get_data``
-            (see ``monai/transforms/io/array.py``). For WSI readers that object is a ``TiffFile`` / ``OpenSlide`` /
-            ``CuImage`` instance that owns an open file descriptor. Without forcing a collection here, the temp TIFFs
-            used by these tests stay open long enough for the interpreter to emit
-            ``ResourceWarning: unclosed file ...``. Collecting the young generations invokes the corresponding
-            ``__del__`` finalizers, which will close the underlying handle; ``tearDownClass`` runs a full collection for
-            any other handles.
-            """
-            gc.collect(1)
-
         @parameterized.expand([TEST_CASE_WHOLE_0])
         def test_read_whole_image(self, file_path, level, expected_shape):
             reader = WSIReader(self.backend, level=level)
@@ -591,11 +573,13 @@ class WSIReaderTests:
             kwargs = {"name": None, "offset": None} if self.backend == "tifffile" else {}
             reader = WSIReader(self.backend, **kwargs)
             img_obj_list = reader.read(file_path_list, **kwargs)
-            # Read twice to check multiple calls
-            img, meta = reader.get_data(img_obj_list, **patch_info)
-            img2 = reader.get_data(img_obj_list, **patch_info)[0]
-            for img_obj in img_obj_list:
-                img_obj.close()
+            try:
+                # Read twice to check multiple calls
+                img, meta = reader.get_data(img_obj_list, **patch_info)
+                img2 = reader.get_data(img_obj_list, **patch_info)[0]
+            finally:
+                for img_obj in img_obj_list:
+                    img_obj.close()
             self.assertTupleEqual(img.shape, img2.shape)
             assert_allclose(img, img2)
             self.assertTupleEqual(img.shape, expected_img.shape)
@@ -671,6 +655,47 @@ class WSIReaderTests:
             for s in data[PostFix.meta("image")]["spatial_shape"]:
                 assert_allclose(s, expected_spatial_shape, type_test=False)
             self.assertTupleEqual(data["image"].shape, (batch_size, *expected_shape[1:]))
+
+        @parameterized.expand([TEST_CASE_TRANSFORM_0])
+        def test_load_image_closes_wsi_handle(
+            self, file_path: PathLike, level: int, _expected_spatial_shape: Any, expected_shape: tuple[int, ...]
+        ):
+            reader = WSIReader(self.backend, level=level)
+            opened_handles = []
+            orig_read = reader.read
+
+            def tracking_read(*args, **kwargs):
+                handle = orig_read(*args, **kwargs)
+                opened_handles.append(handle)
+                return handle
+
+            with patch.object(reader, "read", side_effect=tracking_read):
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always", ResourceWarning)
+                    img = LoadImage(reader=reader, image_only=True)(file_path)
+
+            self.assertTupleEqual(img.shape, expected_shape[1:])
+            self.assertEqual(len(opened_handles), 1)
+            if self.backend == "tifffile":
+                self.assertTrue(opened_handles[0].filehandle.closed)
+            self.assertEqual([w for w in caught if issubclass(w.category, ResourceWarning)], [])
+
+        @parameterized.expand([TEST_CASE_WHOLE_0])
+        def test_read_multi_wsi_closes_on_error(self, file_path, level, _expected_shape):
+            reader = WSIReader(self.backend, level=level)
+            missing_path = os.path.join(TESTS_PATH, "testing_data", "nonexistent_wsi_file.tiff")
+            expected_exc = (OSError, RuntimeError, ValueError, openslide.OpenSlideError if has_osl else ValueError)
+            with patch("monai.data.wsi_reader._close_wsi_list", wraps=_close_wsi_list) as mock_close:
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always", ResourceWarning)
+                    with self.assertRaises(expected_exc):
+                        reader.read([file_path, missing_path])
+            mock_close.assert_called_once()
+            closed_handles = mock_close.call_args.args[0]
+            self.assertEqual(len(closed_handles), 1)
+            if self.backend == "tifffile":
+                self.assertTrue(closed_handles[0].filehandle.closed)
+            self.assertEqual([w for w in caught if issubclass(w.category, ResourceWarning)], [])
 
         @parameterized.expand([TEST_CASE_WHOLE_0])
         def test_read_whole_image_multi_thread(self, file_path, level, expected_shape):
