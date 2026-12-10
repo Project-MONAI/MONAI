@@ -336,7 +336,9 @@ class LoadImage(Transform):
         skip_close_ids = {
             id(item)
             for item in _reader_items(img)
-            if id(item) in input_ids or id(getattr(item, "fp", None)) in input_ids
+            if id(item) in input_ids
+            or id(getattr(item, "fp", None)) in input_ids
+            or id(getattr(item, "_fp", None)) in input_ids
         }
         img_array: NdarrayOrTensor
         try:

@@ -287,13 +287,14 @@ class TestLoadImageHandleCleanup(unittest.TestCase):
         self.assertTupleEqual(out.shape, (2, 2))
 
     def test_does_not_close_caller_owned_stream(self):
-        buf = io.BytesIO()
-        Image.fromarray(np.full((4, 4), 7, dtype=np.uint8)).save(buf, format="PNG")
-        buf.seek(0)
-        out = LoadImage(reader=PILReader(), expanduser=False, image_only=True)([buf])
-        self.assertFalse(buf.closed)
-        self.assertTupleEqual(out.shape, (4, 4))
-        self.assertTrue(torch.all(out == 7))
+        for reader in (PILReader(), PILReader(converter=lambda im: (im.load(), im)[1])):
+            buf = io.BytesIO()
+            Image.fromarray(np.full((4, 4), 7, dtype=np.uint8)).save(buf, format="PNG")
+            buf.seek(0)
+            out = LoadImage(reader=reader, expanduser=False, image_only=True)([buf])
+            self.assertFalse(buf.closed)
+            self.assertTupleEqual(out.shape, (4, 4))
+            self.assertTrue(torch.all(out == 7))
 
 
 @unittest.skipUnless(has_itk, "itk not installed")
