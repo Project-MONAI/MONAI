@@ -167,6 +167,25 @@ class TestSliceInfererArgsKwargs(unittest.TestCase):
         out = SliceInferer(roi_size=(2, 2))(inputs, Net(), 2, condition=condition)
         self.assertEqual(out.unique().tolist(), [3.0])
 
+    def test_variadic_condition_param(self):
+        def net(x, *condition):
+            return x + condition[0]
+
+        inputs = torch.ones(1, 1, 9, 9, 9)
+        condition = torch.ones(1, 1, 9, 9, 9)
+        out = SliceInferer(roi_size=(2, 2))(inputs, net, condition=condition)
+        self.assertEqual(out.unique().tolist(), [2.0])
+
+    def test_positional_only_condition_after_default(self):
+        class Net(torch.nn.Module):
+            def forward(self, x, scale=100, condition=None, /):
+                return x + condition + scale
+
+        inputs = torch.ones(1, 1, 9, 9, 9)
+        condition = torch.ones(1, 1, 9, 9, 9)
+        out = SliceInferer(roi_size=(2, 2))(inputs, network=Net(), condition=condition)
+        self.assertEqual(out.unique().tolist(), [102.0])
+
 
 if __name__ == "__main__":
     unittest.main()

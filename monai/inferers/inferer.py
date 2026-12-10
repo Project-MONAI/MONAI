@@ -828,7 +828,15 @@ class SliceInferer(SlidingWindowInferer):
         except (TypeError, ValueError):
             params = []
         # params[0] is the input argument; the remaining parameters are candidates for `args`/`condition`.
-        cond = next((p for p in params[1:] if p.name == "condition"), None)
+        cond = next(
+            (
+                p
+                for p in params[1:]
+                if p.name == "condition"
+                and p.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+            ),
+            None,
+        )
         if cond is None:
             # No parameter named `condition`: preserve the legacy behaviour of passing the condition
             # as the second positional argument, whatever that parameter is called.
@@ -843,8 +851,15 @@ class SliceInferer(SlidingWindowInferer):
         cond_idx = positional.index(cond)
         if len(args) >= cond_idx:
             return network(x, *args[:cond_idx], condition, *args[cond_idx:], **kwargs)
-        # Fewer positional args than the condition's slot: bind by keyword so earlier
-        # parameters keep their defaults instead of receiving the condition.
+        # Fewer positional args than the condition's slot: positional-only parameters take
+        # their defaults below; others are bound by keyword so earlier parameters keep theirs.
+        if cond.kind == inspect.Parameter.POSITIONAL_ONLY:
+            # `condition` cannot be bound by keyword: fill any skipped preceding
+            # parameters with their defaults and pass `condition` positionally.
+            skipped = positional[len(args) : cond_idx]
+            if any(p.default is inspect.Parameter.empty for p in skipped):
+                raise TypeError("`condition` follows a required positional-only parameter that was not supplied")
+            return network(x, *args, *(p.default for p in skipped), condition, **kwargs)
         return network(x, *args, **{**kwargs, "condition": condition})
 
     def network_wrapper(
