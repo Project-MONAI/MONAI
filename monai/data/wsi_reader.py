@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import logging
 import warnings
 from abc import abstractmethod
 from collections.abc import Sequence
@@ -38,6 +39,16 @@ OpenSlide, _ = optional_import("openslide", name="OpenSlide")
 TiffFile, _ = optional_import("tifffile", name="TiffFile")
 
 __all__ = ["BaseWSIReader", "WSIReader", "CuCIMWSIReader", "OpenSlideWSIReader", "TiffFileWSIReader"]
+
+
+def _close_wsi_list(wsi_list: list) -> None:
+    for wsi in wsi_list:
+        close = getattr(wsi, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception as e:
+                logging.getLogger(__name__).debug("Failed to close WSI object %r: %s", wsi, e)
 
 
 class BaseWSIReader(ImageReader):
@@ -945,9 +956,13 @@ class CuCIMWSIReader(BaseWSIReader):
         filenames: Sequence[PathLike] = ensure_tuple(data)
         kwargs_ = self.kwargs.copy()
         kwargs_.update(kwargs)
-        for filename in filenames:
-            wsi = cuimage_cls(filename, **kwargs_)
-            wsi_list.append(wsi)
+        try:
+            for filename in filenames:
+                wsi = cuimage_cls(filename, **kwargs_)
+                wsi_list.append(wsi)
+        except Exception:
+            _close_wsi_list(wsi_list)
+            raise
 
         return wsi_list if len(filenames) > 1 else wsi_list[0]
 
@@ -1225,9 +1240,13 @@ class OpenSlideWSIReader(BaseWSIReader):
         filenames: Sequence[PathLike] = ensure_tuple(data)
         kwargs_ = self.kwargs.copy()
         kwargs_.update(kwargs)
-        for filename in filenames:
-            wsi = OpenSlide(filename, **kwargs_)
-            wsi_list.append(wsi)
+        try:
+            for filename in filenames:
+                wsi = OpenSlide(filename, **kwargs_)
+                wsi_list.append(wsi)
+        except Exception:
+            _close_wsi_list(wsi_list)
+            raise
 
         return wsi_list if len(filenames) > 1 else wsi_list[0]
 
@@ -1494,9 +1513,13 @@ class TiffFileWSIReader(BaseWSIReader):
         filenames: Sequence[PathLike] = ensure_tuple(data)
         kwargs_ = self.kwargs.copy()
         kwargs_.update(kwargs)
-        for filename in filenames:
-            wsi = TiffFile(filename, **kwargs_)
-            wsi_list.append(wsi)
+        try:
+            for filename in filenames:
+                wsi = TiffFile(filename, **kwargs_)
+                wsi_list.append(wsi)
+        except Exception:
+            _close_wsi_list(wsi_list)
+            raise
 
         return wsi_list if len(filenames) > 1 else wsi_list[0]
 

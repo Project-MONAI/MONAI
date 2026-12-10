@@ -23,6 +23,7 @@ import warnings
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from pydoc import locate
+from typing import Any
 
 import numpy as np
 import torch
@@ -92,6 +93,24 @@ def get_default_reader_registration_order() -> list[str]:
     if preferred and preferred in order:
         order = [key for key in order if key != preferred] + [preferred]
     return order
+
+
+def _reader_items(img: Any) -> tuple[Any, ...]:
+    # CuImage is iterable, so avoid ensure_tuple() here and unpack only list/tuple.
+    return tuple(img) if isinstance(img, (list, tuple)) else (img,)
+
+
+def _close_reader_objects(img: Any, skip_ids: set[int] | None = None) -> None:
+    skip = skip_ids or set()
+    for item in _reader_items(img):
+        if id(item) in skip:
+            continue
+        close = getattr(item, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception as e:
+                logging.getLogger(__name__).debug("Failed to close reader object %r: %s", item, e)
 
 
 def switch_endianness(data, new="<"):
@@ -313,8 +332,17 @@ class LoadImage(Transform):
                 "    https://monai.readthedocs.io/en/latest/installation.html#installing-the-recommended-dependencies.\n"
                 f"   The current registered: {self.readers}.\n{msg}"
             )
+        input_ids = {id(x) for x in filename}
+        skip_close_ids = {
+            id(item)
+            for item in _reader_items(img)
+            if id(item) in input_ids or id(getattr(item, "fp", None)) in input_ids
+        }
         img_array: NdarrayOrTensor
-        img_array, meta_data = reader.get_data(img)
+        try:
+            img_array, meta_data = reader.get_data(img)
+        finally:
+            _close_reader_objects(img, skip_close_ids)
         img_array = convert_to_dst_type(img_array, dst=img_array, dtype=self.dtype)[0]
         if not isinstance(meta_data, dict):
             raise ValueError(f"`meta_data` must be a dict, got type {type(meta_data)}.")
