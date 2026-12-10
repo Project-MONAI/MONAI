@@ -35,7 +35,7 @@ from monai.transforms import (
     ToTensord,
 )
 from monai.utils import Range, optional_import
-from tests.test_utils import HAS_CUPY
+from tests.test_utils import has_cupy
 
 _, has_nvtx = optional_import("torch._C._nvtx", descriptor="NVTX is not installed. Are you sure you have a CUDA build?")
 _, has_tvt = optional_import("torchvision.transforms")
@@ -123,7 +123,7 @@ class TestNVTXRangeDecorator(unittest.TestCase):
         np.testing.assert_equal(output.numpy(), output3.numpy())
 
     @parameterized.expand([TEST_CASE_WRAPPER])
-    @unittest.skipUnless(HAS_CUPY, "Requires CuPy.")
+    @unittest.skipUnless(has_cupy(), "Requires CuPy.")
     @unittest.skipUnless(has_cut, "Requires cuCIM transforms.")
     @unittest.skipUnless(has_tvt, "Requires torchvision transforms.")
     def test_wrapper_tranforms(self, input):
