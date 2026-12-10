@@ -118,6 +118,55 @@ class TestSliceInfererArgsKwargs(unittest.TestCase):
         out = SliceInferer(roi_size=(2, 2))(inputs, network=Net(), condition=condition, offset=1)
         self.assertEqual(out.unique().tolist(), [3.0])
 
+    def test_x_kwarg_forwarded(self):
+        class Net(torch.nn.Module):
+            def forward(self, data, x=0):
+                return data + x
+
+        inputs = torch.ones(1, 1, 9, 9, 9)
+        out = SliceInferer(roi_size=(2, 2))(inputs, network=Net(), x=1)
+        self.assertEqual(out.unique().tolist(), [2.0])
+
+    def test_args_before_condition_not_shifted(self):
+        class Net(torch.nn.Module):
+            def forward(self, x, scale=1, condition=None):
+                return x * scale + condition * 100
+
+        inputs = torch.ones(1, 1, 9, 9, 9)
+        condition = torch.ones(1, 1, 9, 9, 9)
+        out = SliceInferer(roi_size=(2, 2))(inputs, Net(), 2, condition=condition)
+        self.assertEqual(out.unique().tolist(), [102.0])
+
+    def test_condition_param_named_differently(self):
+        class Net(torch.nn.Module):
+            def forward(self, x, cond=None, scale=1):
+                return x + cond + scale
+
+        inputs = torch.ones(1, 1, 9, 9, 9)
+        condition = torch.ones(1, 1, 9, 9, 9)
+        out = SliceInferer(roi_size=(2, 2))(inputs, Net(), 10, condition=condition)
+        self.assertEqual(out.unique().tolist(), [12.0])
+
+    def test_condition_after_default_without_args(self):
+        class Net(torch.nn.Module):
+            def forward(self, x, scale=100, condition=None):
+                return x + condition + scale
+
+        inputs = torch.ones(1, 1, 9, 9, 9)
+        condition = torch.ones(1, 1, 9, 9, 9)
+        out = SliceInferer(roi_size=(2, 2))(inputs, network=Net(), condition=condition)
+        self.assertEqual(out.unique().tolist(), [102.0])
+
+    def test_keyword_only_condition_with_args(self):
+        class Net(torch.nn.Module):
+            def forward(self, x, scale=1, *, condition=None):
+                return x * scale + condition
+
+        inputs = torch.ones(1, 1, 9, 9, 9)
+        condition = torch.ones(1, 1, 9, 9, 9)
+        out = SliceInferer(roi_size=(2, 2))(inputs, Net(), 2, condition=condition)
+        self.assertEqual(out.unique().tolist(), [3.0])
+
 
 if __name__ == "__main__":
     unittest.main()

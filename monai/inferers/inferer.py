@@ -806,13 +806,52 @@ class SliceInferer(SlidingWindowInferer):
         # forward `*args`/`**kwargs` (including `condition`, if any) to the base class,
         # which pops `condition` and passes the rest on to `network` for each patch.
         return super().__call__(
-            inputs, lambda x, *args, **kwargs: self.network_wrapper(network, x, *args, **kwargs), *args, **kwargs
+            inputs, lambda x, /, *args, **kwargs: self.network_wrapper(network, x, *args, **kwargs), *args, **kwargs
         )
+
+    @staticmethod
+    def _call_with_condition(
+        network: Callable[..., Any],
+        x: torch.Tensor,
+        condition: torch.Tensor,
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+    ) -> Any:
+        """
+        Call ``network`` with the sliced ``condition`` bound to its condition parameter, without
+        shifting caller-supplied positional arguments into different parameters.
+        """
+        # `inspect.signature` of an nn.Module is opaque (*args, **kwargs); its `forward` is the network.
+        target = network.forward if isinstance(network, torch.nn.Module) else network
+        try:
+            params = list(inspect.signature(target).parameters.values())
+        except (TypeError, ValueError):
+            params = []
+        # params[0] is the input argument; the remaining parameters are candidates for `args`/`condition`.
+        cond = next((p for p in params[1:] if p.name == "condition"), None)
+        if cond is None:
+            # No parameter named `condition`: preserve the legacy behaviour of passing the condition
+            # as the second positional argument, whatever that parameter is called.
+            return network(x, condition, *args, **kwargs)
+        if cond.kind == inspect.Parameter.KEYWORD_ONLY:
+            return network(x, *args, **{**kwargs, "condition": condition})
+        positional = [
+            p
+            for p in params[1:]
+            if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        ]
+        cond_idx = positional.index(cond)
+        if len(args) >= cond_idx:
+            return network(x, *args[:cond_idx], condition, *args[cond_idx:], **kwargs)
+        # Fewer positional args than the condition's slot: bind by keyword so earlier
+        # parameters keep their defaults instead of receiving the condition.
+        return network(x, *args, **{**kwargs, "condition": condition})
 
     def network_wrapper(
         self,
         network: Callable[..., torch.Tensor | Sequence[torch.Tensor] | dict[Any, torch.Tensor]],
         x: torch.Tensor,
+        /,
         *args: Any,
         condition: torch.Tensor | None = None,
         **kwargs: Any,
@@ -825,7 +864,7 @@ class SliceInferer(SlidingWindowInferer):
 
         if condition is not None:
             condition = condition.squeeze(dim=self.spatial_dim + 2)
-            out = network(x, condition, *args, **kwargs)
+            out = self._call_with_condition(network, x, condition, args, kwargs)
         else:
             out = network(x, *args, **kwargs)
 
