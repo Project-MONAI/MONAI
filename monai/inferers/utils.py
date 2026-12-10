@@ -319,9 +319,16 @@ def sliding_window_inference(
                 else:
                     output_image_list[0][o_slice_idx] += sw_device_buffer[0].to(device=device)
             else:
-                sw_device_buffer[ss] *= w_t
-                sw_device_buffer[ss] = sw_device_buffer[ss].to(device)
-                _compute_coords(unravel_slice, z_scale, output_image_list[ss], sw_device_buffer[ss])
+                prediction = sw_device_buffer[ss]
+                # Predictor outputs can share storage. Preserve the prediction dtype while weighting.
+                if prediction.dtype == w_t.dtype:
+                    weighted = prediction * w_t
+                elif torch.is_grad_enabled() and (prediction.requires_grad or w_t.requires_grad):
+                    # Operations with out= cannot record gradients.
+                    weighted = prediction.clone().mul_(w_t)
+                else:
+                    weighted = torch.mul(prediction, w_t, out=torch.empty_like(prediction))
+                _compute_coords(unravel_slice, z_scale, output_image_list[ss], weighted.to(device))
         sw_device_buffer = []
         if buffered:
             b_s += 1
