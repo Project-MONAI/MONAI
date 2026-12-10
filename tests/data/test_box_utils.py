@@ -221,6 +221,26 @@ class TestCreateBoxList(unittest.TestCase):
         assert_allclose(nms_box, [1], type_test=False)
 
 
+class TestBoxesCenterDistance(unittest.TestCase):
+    @parameterized.expand([(p,) for p in TEST_NDARRAYS])
+    def test_l1_distance(self, p):
+        # box centers: (1, 1, 1) and (4, 2, 7) for boxes1; (2, 5, 3) and (1, 1, 1) for boxes2
+        boxes1 = p([[0.0, 0.0, 0.0, 2.0, 2.0, 2.0], [3.0, 1.0, 6.0, 5.0, 3.0, 8.0]])
+        boxes2 = p([[1.0, 4.0, 2.0, 3.0, 6.0, 4.0], [0.0, 0.0, 0.0, 2.0, 2.0, 2.0]])
+        dist, _, _ = boxes_center_distance(boxes1, boxes2, euclidean=False)
+        # |1-2| + |1-5| + |1-3| = 7, 0, |4-2| + |2-5| + |7-3| = 9, |4-1| + |2-1| + |7-1| = 10
+        assert_allclose(dist, np.array([[7.0, 0.0], [9.0, 10.0]]), type_test=False, atol=1e-5)
+
+    @parameterized.expand([(p,) for p in TEST_NDARRAYS])
+    def test_l1_distance_is_symmetric_and_non_negative(self, p):
+        boxes1 = p([[0.0, 0.0, 4.0, 4.0]])
+        boxes2 = p([[10.0, 0.0, 14.0, 4.0]])
+        d12, _, _ = boxes_center_distance(boxes1, boxes2, euclidean=False)
+        d21, _, _ = boxes_center_distance(boxes2, boxes1, euclidean=False)
+        assert_allclose(d12, np.array([[10.0]]), type_test=False, atol=1e-5)
+        assert_allclose(d21, np.array([[10.0]]), type_test=False, atol=1e-5)
+
+
 class TestBoxUtilsDtype(unittest.TestCase):
     @parameterized.expand(
         [
