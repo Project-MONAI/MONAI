@@ -177,7 +177,7 @@ function clang_format {
 }
 
 function is_pip_installed() {
-	return $("${PY_EXE}" -c "import sys, importlib.util; sys.exit(0 if importlib.util.find_spec(sys.argv[1]) else 1)" $1)
+	return $("${PY_EXE}" -c "import sys, importlib.util; sys.exit(0 if importlib.util.find_spec(sys.argv[1]) else 1)" "$1")
 }
 
 function clean_py {
@@ -656,7 +656,7 @@ then
     else
         ${cmdPrefix}"${PY_EXE}" -m pytype --version
 
-        ${cmdPrefix}"${PY_EXE}" -m pytype -j ${NUM_PARALLEL} --python-version="$(${PY_EXE} -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')")" "$homedir"
+        ${cmdPrefix}"${PY_EXE}" -m pytype -j ${NUM_PARALLEL} --python-version="$("${PY_EXE}" -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')")" "$homedir"
 
         pytype_status=$?
         if [ ${pytype_status} -ne 0 ]
@@ -698,7 +698,7 @@ fi
 
 
 # testing command to run
-cmd="${PY_EXE}"
+cmd=("${PY_EXE}")
 
 # When running --quick, require doCoverage as well and set QUICKTEST environmental
 # variable to disable slow unit tests from running.
@@ -725,7 +725,7 @@ then
     then
         install_deps
     fi
-    cmd=""${PY_EXE}" -m coverage run --append"
+    cmd=("${PY_EXE}" -m coverage run --append)
 fi
 
 # # download test data if needed
@@ -743,7 +743,7 @@ then
     if (("$testTimeout" > 0)); then
         timeoutArg="--timeout $testTimeout"
     fi
-    ${cmdPrefix}${cmd} ./tests/runner.py -p "^(?!test_integration|test_auto3dseg_ensemble).*(?<!_dist)$" $timeoutArg
+    ${cmdPrefix}"${cmd[@]}" ./tests/runner.py -p "^(?!test_integration|test_auto3dseg_ensemble).*(?<!_dist)$" $timeoutArg
 fi
 
 # distributed test only
@@ -754,7 +754,7 @@ then
     for i in  $(find ./tests/ -name "*_dist.py")
     do
         echo "$i"
-        ${cmdPrefix}${cmd} "$i"
+        ${cmdPrefix}"${cmd[@]}" "$i"
     done
 fi
 
@@ -766,7 +766,7 @@ then
     for i in tests/integration/*.py
     do
         echo "$i"
-        ${cmdPrefix}${cmd} "$i"
+        ${cmdPrefix}"${cmd[@]}" "$i"
     done
     set -e # enable exit on failure
 fi
