@@ -2614,7 +2614,8 @@ def distance_transform_edt(
     Returns:
         distances: The calculated distance transform. Returned only when `return_distances` is True and `distances` is not supplied.
             It will have the same shape and type as image. For cuCIM: Will have dtype torch.float64 if float64_distances is True,
-            otherwise it will have dtype torch.float32. For SciPy: Will have dtype np.float64.
+            otherwise it will have dtype torch.float32. For SciPy: Will have dtype np.float64
+            (torch.float32 for tensors on MPS, which has no float64).
         indices: The calculated feature transform. It has an image-shaped array for each dimension of the image.
             The type will be equal to the type of the image.
             Returned only when `return_indices` is True and `indices` is not supplied. dtype np.float64.
@@ -2706,6 +2707,8 @@ def distance_transform_edt(
     if not r_vals:
         return None
     device = img.device if isinstance(img, torch.Tensor) else None
+    if device is not None and device.type == "mps":  # MPS has no float64
+        r_vals = [r.astype(np.float32) if isinstance(r, np.ndarray) and r.dtype == np.float64 else r for r in r_vals]
     return convert_data_type(r_vals[0] if len(r_vals) == 1 else r_vals, output_type=type(img), device=device)[0]
 
 
