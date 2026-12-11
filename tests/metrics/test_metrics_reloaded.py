@@ -17,7 +17,13 @@ import numpy as np
 import torch
 from parameterized import parameterized
 
-from monai.metrics import MetricsReloadedBinary, MetricsReloadedCategorical
+from monai.metrics import (
+    HausdorffDistanceMetric,
+    MetricsReloadedBinary,
+    MetricsReloadedCategorical,
+    SurfaceDiceMetric,
+    SurfaceDistanceMetric,
+)
 from monai.utils import optional_import
 
 _, has_metrics = optional_import("MetricsReloaded")
@@ -84,6 +90,80 @@ class TestMetricsReloaded(unittest.TestCase):
         np.testing.assert_allclose(
             result.detach().cpu().numpy(), expected_val, rtol=1e-5, err_msg=input_param["metric_name"]
         )
+
+    @parameterized.expand(
+        [
+            [
+                {"metric_name": "Average Symmetric Surface Distance"},
+                0.683247,
+                0.0,
+                SurfaceDistanceMetric(include_background=True, symmetric=True, reduction="none"),
+            ],
+            [{"metric_name": "Mean Average Surfance Distance"}, 0.683247, 0.0, None],
+            [
+                {"metric_name": "Hausdorff Distance"},
+                2.236068,
+                0.0,
+                HausdorffDistanceMetric(include_background=True, reduction="none"),
+            ],
+            # the MetricsReloaded NSD uses a tolerance of tau=1 by default
+            [
+                {"metric_name": "Normalised Surface Distance"},
+                0.85,
+                1.0,
+                SurfaceDiceMetric(class_thresholds=[1.0], include_background=True, reduction="none"),
+            ],
+            [{"metric_name": "Boundary IoU"}, 0.25, 1.0, None],
+        ]
+    )
+    def test_binary_surface_distance_batched(self, input_param, expected_val, identical_val, native_metric):
+        # regression test: border/surface-distance metrics must be computed per
+        # batch item on the spatial dimensions only, so a batched input returns
+        # the same values as the spatial-only computation for each sample.
+        # Where a MONAI native metric implements the same definition, the
+        # result is also checked against it, independent of the hard-coded
+        # expected value.
+        def ellipsoid(centre, radii):
+            grids = np.indices((12, 12, 12), dtype=float)
+            centre = np.asarray(centre)[:, None, None, None]
+            radii = np.asarray(radii)[:, None, None, None]
+            return (((grids - centre) / radii) ** 2).sum(axis=0) <= 1.0
+
+        y = torch.from_numpy(ellipsoid((6, 6, 6), (4, 3, 3)).astype(float))
+        y_pred = torch.from_numpy(ellipsoid((7, 6, 5), (3, 3, 3)).astype(float))
+
+        # single sample, shape (1, 1, 12, 12, 12)
+        metric = MetricsReloadedBinary(**input_param)
+        result = metric(y_pred[None, None], y[None, None])
+        np.testing.assert_allclose(result.detach().cpu().numpy(), expected_val, rtol=1e-5)
+        # MetricsReloaded computes in float64, and the wrapper returns float64
+        self.assertEqual(result.dtype, torch.float64)
+
+        # batch of two, second sample has identical masks
+        metric = MetricsReloadedBinary(**input_param, reduction="none")
+        batch_result = metric(torch.stack([y_pred, y])[:, None], torch.stack([y, y])[:, None])
+        np.testing.assert_allclose(
+            batch_result.detach().cpu().numpy(),
+            [[expected_val], [identical_val]],
+            rtol=1e-5,
+            err_msg=input_param["metric_name"],
+        )
+
+        if native_metric is not None:
+            native_val = native_metric(y_pred[None, None], y[None, None])
+            np.testing.assert_allclose(
+                result.detach().cpu().numpy(),
+                native_val.detach().cpu().numpy(),
+                rtol=1e-5,
+                err_msg=input_param["metric_name"],
+            )
+            expected_batch = torch.cat([native_val.reshape(1, 1), torch.full((1, 1), identical_val)])
+            np.testing.assert_allclose(
+                batch_result.detach().cpu().numpy(),
+                expected_batch.numpy(),
+                rtol=1e-5,
+                err_msg=input_param["metric_name"],
+            )
 
     @parameterized.expand(TEST_CASES_CATEGORICAL)
     def test_categorical(self, input_param, input_data, expected_val):

@@ -146,6 +146,9 @@ class MetricsReloadedBinary(MetricsReloadedWrapper):
             y: Ground-truth with dimensions (batch, channel, *spatial), where channel=1.
                 The values should be binarized.
 
+        Returns:
+            The metric value for each batch item, as a float64 tensor with shape (batch, channel).
+
         Raises:
             ValueError: when `y_pred` has less than three dimensions.
             ValueError: when second dimension ~= 1
@@ -165,18 +168,25 @@ class MetricsReloadedBinary(MetricsReloadedWrapper):
         y_pred = convert_to_numpy(y_pred)
         y = convert_to_numpy(y)
 
-        # Create binary pairwise metric object
-        bpm = BinaryPairwiseMeasures(y_pred, y, axis=tuple(range(2, dims)), smooth_dr=1e-5)
+        # Compute the metric per batch item on the spatial dimensions only.
+        # The morphology and distance operations in MetricsReloaded treat every
+        # array axis as spatial, so passing the batch or channel axes through
+        # would erode across batch items and leak distances between them.
+        # See https://github.com/Project-MONAI/MetricsReloaded/issues/65.
+        results = []
+        for batch_idx in range(y_pred.shape[0]):
+            # Create binary pairwise metric object (channel is checked to be 1 above)
+            bpm = BinaryPairwiseMeasures(y_pred[batch_idx, 0], y[batch_idx, 0], smooth_dr=1e-5)
 
-        # Is requested metric available?
-        if self.metric_name not in bpm.metrics:
-            raise ValueError(f"Unsupported metric: {self.metric_name}")
+            # Is requested metric available?
+            if self.metric_name not in bpm.metrics:
+                raise ValueError(f"Unsupported metric: {self.metric_name}")
 
-        # Compute metric
-        metric = bpm.metrics[self.metric_name]()
+            results.append(float(bpm.metrics[self.metric_name]()))
 
-        # Return metric as tensor
-        return convert_to_tensor(metric, device=device)  # type: ignore[no-any-return]
+        # Return the per-item results as a tensor, shape (batch, channel).
+        # MetricsReloaded computes in float64.
+        return torch.tensor(results, dtype=torch.float64, device=device).reshape(-1, 1)
 
 
 class MetricsReloadedCategorical(MetricsReloadedWrapper):
