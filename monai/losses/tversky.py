@@ -63,8 +63,10 @@ class TverskyLoss(_Loss):
             other_act: if don't want to use `sigmoid` or `softmax`, use other callable function to execute
                 other activation layers, Defaults to ``None``. for example:
                 `other_act = torch.tanh`.
-            alpha: weight of false positives
-            beta: weight of false negatives
+            alpha: weight of false positives. Must be finite and non-negative, and must not be zero
+                when ``beta`` is also zero. Defaults to 0.5.
+            beta: weight of false negatives. Must be finite and non-negative, and must not be zero
+                when ``alpha`` is also zero. Defaults to 0.5.
             reduction: {``"none"``, ``"mean"``, ``"sum"``}
                 Specifies the reduction to apply to the output. Defaults to ``"mean"``.
 
@@ -88,6 +90,7 @@ class TverskyLoss(_Loss):
             TypeError: When ``other_act`` is not an ``Optional[Callable]``.
             ValueError: When more than 1 of [``sigmoid=True``, ``softmax=True``, ``other_act is not None``].
                 Incompatible values.
+            ValueError: When ``alpha`` or ``beta`` is negative or non-finite, or when both are zero.
 
         """
 
@@ -96,6 +99,13 @@ class TverskyLoss(_Loss):
             raise TypeError(f"other_act must be None or callable but is {type(other_act).__name__}.")
         if int(sigmoid) + int(softmax) + int(other_act is not None) > 1:
             raise ValueError("Incompatible values: more than 1 of [sigmoid=True, softmax=True, other_act is not None].")
+        if not (alpha >= 0) or alpha == float("inf") or not (beta >= 0) or beta == float("inf"):
+            raise ValueError(f"alpha and beta must be non-negative finite values, got alpha={alpha}, beta={beta}.")
+        if alpha == 0 and beta == 0:
+            raise ValueError(
+                "alpha and beta must not both be zero: with alpha=beta=0 the false-positive and "
+                "false-negative terms vanish from the Tversky index."
+            )
         self.include_background = include_background
         self.to_onehot_y = to_onehot_y
         self.sigmoid = sigmoid

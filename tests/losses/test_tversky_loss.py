@@ -194,5 +194,22 @@ class TestTverskyLoss(unittest.TestCase):
         test_script_save(loss, test_input, test_input)
 
 
+class TestTverskyLossInvalidParams(unittest.TestCase):
+    """Invalid alpha/beta must raise instead of silently giving a zero/negative loss."""
+
+    @parameterized.expand(
+        [
+            ({"alpha": 0.0, "beta": 0.0}, "must not both be zero"),
+            ({"alpha": -0.5}, "non-negative"),
+            ({"beta": -1.0}, "non-negative"),
+            ({"alpha": float("nan")}, "non-negative"),
+            ({"beta": float("inf")}, "non-negative"),
+        ]
+    )
+    def test_invalid_alpha_beta(self, kwargs, message):
+        with self.assertRaisesRegex(ValueError, message):
+            TverskyLoss(**kwargs)
+
+
 if __name__ == "__main__":
     unittest.main()
