@@ -86,6 +86,8 @@ class HausdorffDTLoss(_Loss):
         if int(sigmoid) + int(softmax) + int(other_act is not None) > 1:
             raise ValueError("Incompatible values: more than 1 of [sigmoid=True, softmax=True, other_act is not None].")
 
+        if not (alpha > 0) or alpha == float("inf"):
+            raise ValueError(f"alpha should be a positive finite number, got {alpha}.")
         self.alpha = alpha
         self.include_background = include_background
         self.to_onehot_y = to_onehot_y
