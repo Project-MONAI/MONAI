@@ -4,9 +4,6 @@ on:
   schedule:
     - cron: "0 2 * * *"  # at 02:00 UTC
   # Allows you to run this workflow manually from the Actions tab
-  pull_request:  # TODO: remove before merging PR
-    branches:
-      - dev
   workflow_dispatch:
 
 permissions:
