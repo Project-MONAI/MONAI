@@ -191,6 +191,28 @@ Logging of transform execution is provided if you wish to understand exactly how
 the name of a logger that you wish to use (note, you don't have to construct the logger beforehand).
 
 
+Interpolation and padding compatibility
++++++++++++++++++++++++++++++++++++++++
+
+Lazy resampling uses grid sampling or spline interpolation. The
+:func:`monai.transforms.lazy.utils.resolve_lazy_modes` helper returns mapped interpolation and padding modes
+and a :class:`monai.utils.enums.ModeMappingMatch` for each: ``EXACT``, ``INEXACT`` or ``UNSUPPORTED``.
+This helper has a fixed four-value return; ``monai.transforms.utils.resolves_modes`` is unchanged.
+An exact mode mapping does not imply identical results from fused and sequential resampling.
+
+Inexact mappings issue a warning. In particular, resize/zoom's ``nearest`` coordinate convention and
+``nearest-exact`` tie breaking can differ from grid sampling, even though their outputs remain hard labels.
+When successive pending operations request incompatible modes, alignment or dtypes, an intermediate resample
+is performed instead of discarding the earlier settings. Explicit pipeline overrides take precedence.
+
+When a resize/zoom operation has an unsupported mode (for example ``area``), ``Compose`` applies preceding
+pending operations and runs that transform eagerly, with a warning. Later transforms may resume lazy execution.
+For dictionary transforms this fallback applies to the whole transform if any active key has an unsupported mode.
+As with other eager transforms, pipeline overrides are not applied to the fallback transform itself.
+Unsupported modes in manually accumulated pending operations raise ``NotImplementedError``; execute those
+operations eagerly rather than relying on a default interpolation mode.
+
+
 LazyTrait / LazyTransform
 +++++++++++++++++++++++++
 

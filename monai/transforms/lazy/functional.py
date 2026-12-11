@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -27,14 +28,55 @@ from monai.transforms.lazy.utils import (
     is_compatible_apply_kwargs,
     kwargs_from_pending,
     resample,
+    resolve_lazy_modes,
 )
 from monai.transforms.traits import LazyTrait
 from monai.transforms.transform import MapTransform
-from monai.utils import LazyAttr, TraceKeys, look_up_option
+from monai.utils import LazyAttr, ModeMappingMatch, TraceKeys, look_up_option
 
 __all__ = ["apply_pending_transforms", "apply_pending_transforms_in_order", "apply_pending"]
 
 __override_keywords = {"mode", "padding_mode", "dtype", "align_corners", "resample_mode", "device"}
+
+
+def _is_lazy_resampling_supported(transform, data, overrides: dict | None = None) -> bool:
+    """Check interpolate-based transforms before their original execution parameters are lost in a pending record."""
+    from monai.transforms.spatial.array import RandZoom, Resize, Zoom
+    from monai.transforms.spatial.dictionary import RandZoomd, Resized, Zoomd
+
+    if not isinstance(transform, (Resize, Resized, Zoom, Zoomd, RandZoom, RandZoomd)):
+        return True
+    overrides = overrides or {}
+    if isinstance(transform, MapTransform):
+        parameters = (
+            (
+                data[k],
+                mode,
+                None if isinstance(transform, Resized) else transform.padding_mode[i],
+                overrides.get(k) or {},
+            )
+            for i, (k, mode) in enumerate(zip(transform.keys, transform.mode))
+            if k in data
+        )
+    else:
+        parameters = [(data, transform.mode, getattr(transform, "padding_mode", None), overrides)]
+    for image, mode, padding_mode, override in parameters:
+        spatial_shape = image.peek_pending_shape() if isinstance(image, MetaTensor) else image.shape[1:]
+        _, _, interp_match, padding_match = resolve_lazy_modes(
+            override.get("mode", mode),
+            override.get("padding_mode", padding_mode),
+            spatial_ndim=len(spatial_shape),
+            is_interpolate="mode" not in override,
+        )
+        if ModeMappingMatch.UNSUPPORTED in (interp_match, padding_match):
+            warnings.warn(
+                f"{type(transform).__name__} cannot lazily map mode={override.get('mode', mode)!r}, "
+                f"padding_mode={override.get('padding_mode', padding_mode)!r}; "
+                "applying pending transforms and executing this transform eagerly, without pipeline overrides.",
+                stacklevel=2,
+            )
+            return False
+    return True
 
 
 def _log_pending_info(
@@ -249,13 +291,17 @@ def apply_pending(data: torch.Tensor | MetaTensor, pending: list | None = None, 
     for k in overrides:
         look_up_option(k, __override_keywords)  # check existence of the key
 
-    if isinstance(data, MetaTensor) and pending is None:
-        pending = data.pending_operations.copy()
-        data.clear_pending_operations()
+    pending_source = data if isinstance(data, MetaTensor) and pending is None else None
+    if pending_source is not None:
+        pending = pending_source.pending_operations.copy()
     pending = [] if pending is None else pending
 
     if not pending:
         return data, []
+
+    pending_kwargs = [kwargs_from_pending(p, overrides) for p in pending]
+    if pending_source is not None:
+        pending_source.clear_pending_operations()
 
     _rank = data.spatial_ndim if isinstance(data, MetaTensor) else 3
 
@@ -263,7 +309,7 @@ def apply_pending(data: torch.Tensor | MetaTensor, pending: list | None = None, 
     if cumulative_xform.shape[0] < _rank + 1:
         cumulative_xform = to_affine_nd(_rank, cumulative_xform)
 
-    cur_kwargs = kwargs_from_pending(pending[0])
+    cur_kwargs = pending_kwargs[0]
     override_kwargs: dict[str, Any] = {}
     if "mode" in overrides:
         override_kwargs[LazyAttr.INTERP_MODE] = overrides["mode"]
@@ -277,20 +323,22 @@ def apply_pending(data: torch.Tensor | MetaTensor, pending: list | None = None, 
     override_kwargs[LazyAttr.DTYPE] = data.dtype if override_dtype is None else override_dtype
     device = overrides.get("device")
 
-    for p in pending[1:]:
-        new_kwargs = kwargs_from_pending(p)
-        if not is_compatible_apply_kwargs(cur_kwargs, new_kwargs):
-            # carry out an intermediate resample here due to incompatibility between arguments
-            _cur_kwargs = cur_kwargs.copy()
-            _cur_kwargs.update(override_kwargs)
-            data = resample(data.to(device), cumulative_xform, _cur_kwargs)
-
+    for p, new_kwargs in zip(pending[1:], pending_kwargs[1:]):
         next_matrix = affine_from_pending(p)
         if next_matrix.shape[0] < _rank + 1:
             next_matrix = to_affine_nd(_rank, next_matrix)
 
-        cumulative_xform = combine_transforms(cumulative_xform, next_matrix)
-        cur_kwargs.update(new_kwargs)
+        if not is_compatible_apply_kwargs(cur_kwargs | override_kwargs, new_kwargs | override_kwargs):
+            # carry out an intermediate resample here due to incompatibility between arguments
+            _cur_kwargs = cur_kwargs.copy()
+            _cur_kwargs.update(override_kwargs)
+            data = resample(data.to(device), cumulative_xform, _cur_kwargs)
+            cumulative_xform = next_matrix
+            cur_kwargs = new_kwargs
+        else:
+            cumulative_xform = combine_transforms(cumulative_xform, next_matrix)
+            # don't let pending items without a mode (e.g. crop/pad) discard a mode set by an earlier transform
+            cur_kwargs.update({k: v for k, v in new_kwargs.items() if v is not None})
     cur_kwargs.update(override_kwargs)
     if len(pending) == 1 and isinstance(pending[0], dict):
         p0 = pending[0]
