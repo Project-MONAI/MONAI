@@ -15,9 +15,11 @@ from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from typing import Any
 
+import numpy as np
 import torch
 
 from monai.config import TensorOrList
+from monai.metrics.utils import prepare_spacing
 from monai.utils import convert_data_type, evenly_divisible_all_gather
 
 __all__ = ["Metric", "IterationMetric", "Cumulative", "CumulativeIterationMetric"]
@@ -50,6 +52,8 @@ class IterationMetric(Metric):
 
     Subclasses typically implement the `_compute_tensor` function for the actual tensor computation logic.
     """
+
+    _supports_per_sample_spacing: bool = False
 
     def __call__(
         self, y_pred: TensorOrList, y: TensorOrList | None = None, **kwargs: Any
@@ -96,13 +100,29 @@ class IterationMetric(Metric):
 
         Note: subclass may enhance the operation to have multi-thread support.
         """
+        sample_kwargs = [kwargs] * len(y_pred)
+        if self._supports_per_sample_spacing and len(y_pred) > 0:
+            spacing = kwargs.get("spacing")
+            if (
+                isinstance(spacing, (Sequence, np.ndarray))
+                and getattr(spacing, "ndim", 1) > 0
+                and len(spacing) > 0
+                and isinstance(spacing[0], (Sequence, np.ndarray))
+            ):
+                # A shared spacing is passed through, while nested spacings are indexed by sample.
+                spacings = prepare_spacing(spacing, batch_size=len(y_pred), img_dim=y_pred[0].ndim - 1)
+                sample_kwargs = [{**kwargs, "spacing": sample_spacing} for sample_spacing in spacings]
+
         if y is not None:
             ret = [
-                self._compute_tensor(p.detach().unsqueeze(0), y_.detach().unsqueeze(0), **kwargs)
-                for p, y_ in zip(y_pred, y)
+                self._compute_tensor(p.detach().unsqueeze(0), y_.detach().unsqueeze(0), **item_kwargs)
+                for p, y_, item_kwargs in zip(y_pred, y, sample_kwargs)
             ]
         else:
-            ret = [self._compute_tensor(p_.detach().unsqueeze(0), None, **kwargs) for p_ in y_pred]
+            ret = [
+                self._compute_tensor(p.detach().unsqueeze(0), None, **item_kwargs)
+                for p, item_kwargs in zip(y_pred, sample_kwargs)
+            ]
 
         # concat the list of results (e.g. a batch of evaluation scores)
         if isinstance(ret[0], torch.Tensor):

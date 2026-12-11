@@ -67,6 +67,8 @@ class HausdorffDistanceMetric(CumulativeIterationMetric):
 
     """
 
+    _supports_per_sample_spacing = True
+
     def __init__(
         self,
         include_background: bool = False,

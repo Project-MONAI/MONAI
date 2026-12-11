@@ -17,7 +17,7 @@ import numpy as np
 import torch
 from parameterized import parameterized
 
-from monai.metrics import SurfaceDistanceMetric
+from monai.metrics import HausdorffDistanceMetric, SurfaceDiceMetric, SurfaceDistanceMetric
 from monai.metrics.utils import get_mask_edges, get_surface_distance
 from monai.utils import optional_import
 
@@ -186,6 +186,29 @@ TEST_CASES_CC_METRICS.append([[y_pred, y], [[0.4504], [0.0]]])
 
 
 class TestAllSurfaceMetrics(unittest.TestCase):
+
+    @parameterized.expand(
+        [
+            ("hausdorff", HausdorffDistanceMetric, {}, [2.0, 5.0], [2.0, 2.0]),
+            ("average_surface_distance", SurfaceDistanceMetric, {}, [2.0, 5.0], [2.0, 2.0]),
+            ("surface_dice", SurfaceDiceMetric, {"class_thresholds": [2.5]}, [1.0, 0.0], [1.0, 1.0]),
+        ]
+    )
+    def test_list_with_per_image_spacing(self, _name, metric_cls, metric_kwargs, expected, expected_shared):
+        targets = [torch.zeros((1, depth, 8, 8), dtype=torch.bool) for depth in (8, 10)]
+        for target in targets:
+            target[0, 3, 3, 3] = True
+        predictions = [torch.roll(target, shifts=1, dims=1) for target in targets]
+
+        metric = metric_cls(**metric_kwargs)
+        result = metric(predictions, targets, spacing=[(2.0, 1.0, 1.0), (5.0, 1.0, 1.0)])
+        torch.testing.assert_close(result, torch.tensor(expected).reshape(2, 1))
+
+        shared_result = metric(predictions, targets, spacing=(2.0, 1.0, 1.0))
+        torch.testing.assert_close(shared_result, torch.tensor(expected_shared).reshape(2, 1))
+
+        with self.assertRaises(ValueError):
+            metric(predictions, targets, spacing=[(2.0, 1.0, 1.0)])
 
     @parameterized.expand(TEST_CASES)
     def test_value(self, input_data, expected_value):
