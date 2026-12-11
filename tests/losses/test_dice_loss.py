@@ -17,7 +17,7 @@ import numpy as np
 import torch
 from parameterized import parameterized
 
-from monai.losses import DiceLoss
+from monai.losses import DiceCELoss, DiceLoss, GeneralizedDiceLoss
 from tests.test_utils import test_script_save
 
 TEST_CASES = [
@@ -216,6 +216,22 @@ class TestDiceLoss(unittest.TestCase):
         loss = DiceLoss()
         test_input = torch.ones(2, 1, 8, 8)
         test_script_save(loss, test_input, test_input)
+
+
+class TestDiceLossInvalidSmooth(unittest.TestCase):
+    @parameterized.expand([(-0.5, 1e-5), (1e-5, -1.9), (float("nan"), 1e-5), (1e-5, float("inf"))])
+    def test_invalid_smooth_raises(self, smooth_nr, smooth_dr):
+        with self.assertRaisesRegex(ValueError, "non-negative finite"):
+            DiceLoss(smooth_nr=smooth_nr, smooth_dr=smooth_dr)
+        with self.assertRaisesRegex(ValueError, "non-negative finite"):
+            GeneralizedDiceLoss(smooth_nr=smooth_nr, smooth_dr=smooth_dr)
+        with self.assertRaisesRegex(ValueError, "non-negative finite"):
+            DiceCELoss(smooth_nr=smooth_nr, smooth_dr=smooth_dr)
+
+    def test_zero_smooth_is_valid(self):
+        pred = torch.tensor([[[[0.9, 0.1], [0.2, 0.8]]]])
+        target = torch.tensor([[[[1.0, 0.0], [0.0, 1.0]]]])
+        self.assertAlmostEqual(DiceLoss(smooth_nr=0.0, smooth_dr=0.0)(pred, target).item(), 0.15, places=5)
 
 
 if __name__ == "__main__":

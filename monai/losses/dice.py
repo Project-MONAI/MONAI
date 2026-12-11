@@ -28,6 +28,20 @@ from monai.networks import one_hot
 from monai.utils import DiceCEReduction, LossReduction, Weight, look_up_option
 
 
+def _validate_smooth(smooth_nr: float, smooth_dr: float) -> tuple[float, float]:
+    """Validate the Dice smoothing constants.
+
+    They are added to the numerator/denominator to avoid zero/NaN, so they
+    must be non-negative and finite; negative values can push the loss
+    outside [0, 1].
+    """
+    smooth_nr, smooth_dr = float(smooth_nr), float(smooth_dr)
+    for name, value in (("smooth_nr", smooth_nr), ("smooth_dr", smooth_dr)):
+        if value < 0 or value != value or value == float("inf"):
+            raise ValueError(f"{name} should be a non-negative finite number, got {value}.")
+    return smooth_nr, smooth_dr
+
+
 class DiceLoss(_Loss):
     """
     Compute average Dice loss between two tensors. It can support both multi-classes and multi-labels tasks.
@@ -125,8 +139,7 @@ class DiceLoss(_Loss):
         self.other_act = other_act
         self.squared_pred = squared_pred
         self.jaccard = jaccard
-        self.smooth_nr = float(smooth_nr)
-        self.smooth_dr = float(smooth_dr)
+        self.smooth_nr, self.smooth_dr = _validate_smooth(smooth_nr, smooth_dr)
         self.batch = batch
         self.ignore_index = ignore_index
         weight = torch.as_tensor(weight) if weight is not None else None
@@ -394,8 +407,7 @@ class GeneralizedDiceLoss(_Loss):
 
         self.w_type = look_up_option(w_type, Weight)
 
-        self.smooth_nr = float(smooth_nr)
-        self.smooth_dr = float(smooth_dr)
+        self.smooth_nr, self.smooth_dr = _validate_smooth(smooth_nr, smooth_dr)
         self.batch = batch
         self.soft_label = soft_label
 
@@ -571,8 +583,7 @@ class GeneralizedWassersteinDiceLoss(_Loss):
             self.m = self.m / torch.max(self.m)
         self.alpha_mode = weighting_mode
         self.num_classes = self.m.size(0)
-        self.smooth_nr = float(smooth_nr)
-        self.smooth_dr = float(smooth_dr)
+        self.smooth_nr, self.smooth_dr = _validate_smooth(smooth_nr, smooth_dr)
 
     def forward(self, input: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
         """
