@@ -29,6 +29,7 @@ __all__ = [
     "PytorchPadMode",
     "NdimageMode",
     "GridSamplePadMode",
+    "ModeMappingMatch",
     "Average",
     "MetricReduction",
     "LossReduction",
@@ -222,6 +223,14 @@ class GridSamplePadMode(StrEnum):
     ZEROS = "zeros"
     BORDER = "border"
     REFLECTION = "reflection"
+
+
+class ModeMappingMatch(StrEnum):
+    """Whether a resampling mode has an exact, approximate, or unsupported mapping."""
+
+    EXACT = "exact"
+    INEXACT = "inexact"
+    UNSUPPORTED = "unsupported"
 
 
 class Average(StrEnum):
