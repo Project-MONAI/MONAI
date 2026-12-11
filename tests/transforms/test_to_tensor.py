@@ -17,7 +17,7 @@ import torch
 from parameterized import parameterized
 
 from monai.transforms import ToTensor
-from tests.test_utils import HAS_CUPY, TEST_NDARRAYS, assert_allclose, optional_import
+from tests.test_utils import TEST_NDARRAYS, assert_allclose, has_cupy, optional_import
 
 cp, _ = optional_import("cupy")
 
@@ -47,7 +47,7 @@ class TestToTensor(unittest.TestCase):
         assert_allclose(result, test_data, type_test=False)
         self.assertEqual(result.ndim, 0)
 
-    @unittest.skipUnless(HAS_CUPY, "CuPy is required.")
+    @unittest.skipUnless(has_cupy(), "CuPy is required.")
     def test_cupy(self):
         test_data = [[1, 2], [3, 4]]
         cupy_array = cp.ascontiguousarray(cp.asarray(test_data))

@@ -335,6 +335,7 @@ def is_main_test_process():
     return ps.name.startswith("Main")
 
 
+@functools.cache
 def has_cupy():
     """
     Returns True if the user has installed a version of cupy.
@@ -356,9 +357,6 @@ def has_cupy():
         return flag
     except Exception:
         return False
-
-
-HAS_CUPY = has_cupy()
 
 
 def make_nifti_image(
