@@ -120,7 +120,8 @@ def compute_variance(
         scalar_reduction: reduction type of the metric, either 'sum' or 'mean' can be used
         threshold: To avoid NaN's a threshold is used to replace zero's
     Returns:
-        A single scalar uncertainty/variance value or the spatial map of uncertainty/variance
+        A single scalar uncertainty/variance value or the spatial map of uncertainty/variance. The variance is
+        computed across the N repeats separately for each channel and then averaged over the channels.
     """
 
     # The background utils is only applicable here because instead of Batch-dimension we have repeats here
@@ -129,8 +130,8 @@ def compute_variance(
     if not include_background:
         y_pred, _ = ignore_background(y_pred=y_pred)
 
-    # Set any values below 0 to threshold
-    y_pred[y_pred <= 0] = threshold
+    # Set any values below 0 to threshold, without modifying the caller's tensor
+    y_pred = torch.where(y_pred <= 0, torch.as_tensor(threshold, dtype=y_pred.dtype, device=y_pred.device), y_pred)
 
     n_len = len(y_pred.shape)
 
@@ -138,15 +139,9 @@ def compute_variance(
         warnings.warn("Spatial map requires a 2D/3D image with N-repeats and C-channels", stacklevel=2)
         return None
 
-    # Create new shape list
-    # The N-repeats are multiplied by channels
-    n_shape = y_pred.shape
-    new_shape = [n_shape[0] * n_shape[1]]
-    for each_dim_idx in range(2, n_len):
-        new_shape.append(n_shape[each_dim_idx])
-
-    y_reshaped = torch.reshape(y_pred, new_shape)
-    variance = torch.var(y_reshaped, dim=0, unbiased=False)
+    # Variance across the N repeats, computed separately for each channel and then averaged over channels,
+    # so that differences between the mean predictions of different channels do not count as uncertainty
+    variance = torch.var(y_pred, dim=0, unbiased=False).mean(dim=0)
 
     if spatial_map:
         return variance
