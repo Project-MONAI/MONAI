@@ -803,24 +803,72 @@ class SliceInferer(SlidingWindowInferer):
         if condition is not None and condition.shape != inputs.shape:
             raise ValueError(f"`condition` must match shape of `inputs` ({inputs.shape}), but got {condition.shape}")
 
-        # check if there is a conditioning signal
-        if condition is not None:
-            return super().__call__(
-                inputs=inputs,
-                network=lambda x, *args, **kwargs: self.network_wrapper(network, x, *args, **kwargs),
-                condition=condition,
-            )
-        else:
-            return super().__call__(
-                inputs=inputs, network=lambda x, *args, **kwargs: self.network_wrapper(network, x, *args, **kwargs)
-            )
+        # forward `*args`/`**kwargs` (including `condition`, if any) to the base class,
+        # which pops `condition` and passes the rest on to `network` for each patch.
+        return super().__call__(
+            inputs, lambda x, /, *args, **kwargs: self.network_wrapper(network, x, *args, **kwargs), *args, **kwargs
+        )
+
+    @staticmethod
+    def _call_with_condition(
+        network: Callable[..., Any],
+        x: torch.Tensor,
+        condition: torch.Tensor,
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+    ) -> Any:
+        """
+        Call ``network`` with the sliced ``condition`` bound to its condition parameter, without
+        shifting caller-supplied positional arguments into different parameters.
+        """
+        # `inspect.signature` of an nn.Module is opaque (*args, **kwargs); its `forward` is the network.
+        target = network.forward if isinstance(network, torch.nn.Module) else network
+        try:
+            params = list(inspect.signature(target).parameters.values())
+        except (TypeError, ValueError):
+            params = []
+        # params[0] is the input argument; the remaining parameters are candidates for `args`/`condition`.
+        cond = next(
+            (
+                p
+                for p in params[1:]
+                if p.name == "condition"
+                and p.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+            ),
+            None,
+        )
+        if cond is None:
+            # No parameter named `condition`: preserve the legacy behaviour of passing the condition
+            # as the second positional argument, whatever that parameter is called.
+            return network(x, condition, *args, **kwargs)
+        if cond.kind == inspect.Parameter.KEYWORD_ONLY:
+            return network(x, *args, **{**kwargs, "condition": condition})
+        positional = [
+            p
+            for p in params[1:]
+            if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        ]
+        cond_idx = positional.index(cond)
+        if len(args) >= cond_idx:
+            return network(x, *args[:cond_idx], condition, *args[cond_idx:], **kwargs)
+        # Fewer positional args than the condition's slot: positional-only parameters take
+        # their defaults below; others are bound by keyword so earlier parameters keep theirs.
+        if cond.kind == inspect.Parameter.POSITIONAL_ONLY:
+            # `condition` cannot be bound by keyword: fill any skipped preceding
+            # parameters with their defaults and pass `condition` positionally.
+            skipped = positional[len(args) : cond_idx]
+            if any(p.default is inspect.Parameter.empty for p in skipped):
+                raise TypeError("`condition` follows a required positional-only parameter that was not supplied")
+            return network(x, *args, *(p.default for p in skipped), condition, **kwargs)
+        return network(x, *args, **{**kwargs, "condition": condition})
 
     def network_wrapper(
         self,
         network: Callable[..., torch.Tensor | Sequence[torch.Tensor] | dict[Any, torch.Tensor]],
         x: torch.Tensor,
-        condition: torch.Tensor | None = None,
+        /,
         *args: Any,
+        condition: torch.Tensor | None = None,
         **kwargs: Any,
     ) -> torch.Tensor | tuple[torch.Tensor, ...] | dict[Any, torch.Tensor]:
         """
@@ -831,7 +879,7 @@ class SliceInferer(SlidingWindowInferer):
 
         if condition is not None:
             condition = condition.squeeze(dim=self.spatial_dim + 2)
-            out = network(x, condition, *args, **kwargs)
+            out = self._call_with_condition(network, x, condition, args, kwargs)
         else:
             out = network(x, *args, **kwargs)
 
