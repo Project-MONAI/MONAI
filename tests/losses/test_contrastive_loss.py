@@ -54,12 +54,43 @@ TEST_CASES = [
     ],
 ]
 
+REDUCED_PRECISION_CASES = [
+    (temperature, dtype) for temperature in (0.5, 0.01, 0.001) for dtype in (torch.float16, torch.bfloat16)
+]
+
+SMALL_TEMPERATURE_CANCELLATION_CASES = [
+    (1e-7, torch.float32),
+    (1e-8, torch.float32),
+    (1e-12, torch.float64),
+    (1e-50, torch.float64),
+]
+
+AUTOCAST_DTYPE_CASES = [(torch.float16,), (torch.bfloat16,)]
+
+LOW_TEMPERATURE_CASES = [
+    (temperature, dtype) for temperature in (0.01, 0.001) for dtype in (torch.float32, torch.float64)
+]
+
+REFERENCE_CASES = [
+    (temperature, dtype) for temperature in (0.5, 0.05, 0.01) for dtype in (torch.float32, torch.float64)
+]
+
+CAST_EQUIVALENCE_CASES = [
+    (dtype, temperature)
+    for dtype in (torch.float16, torch.bfloat16, torch.float32, torch.float64)
+    for temperature in (0.5, 0.001)
+] + [(torch.float32, 1e-8), (torch.float64, 1e-8)]
+
+OUTPUT_DTYPE_CASES = [
+    (input_dtype, compute_dtype)
+    for input_dtype in (torch.float32, torch.float64)
+    for compute_dtype in (None, torch.float32, torch.float64)
+]
+
 
 class TestContrastiveLoss(unittest.TestCase):
 
-    @parameterized.expand(
-        [(temperature, dtype) for temperature in (0.5, 0.01, 0.001) for dtype in (torch.float16, torch.bfloat16)]
-    )
+    @parameterized.expand(REDUCED_PRECISION_CASES)
     def test_reduced_precision_loss_and_gradients(self, temperature, dtype):
         # All nonself similarities are 0.5, but the embedding gradients are nonzero.
         vectors = torch.cat([torch.ones(4, 1), torch.eye(4)], dim=1).to(dtype)
@@ -80,9 +111,7 @@ class TestContrastiveLoss(unittest.TestCase):
         torch.testing.assert_close(inputs.grad, ref_inputs.grad.to(dtype), atol=1e-4, rtol=1e-2)
         torch.testing.assert_close(targets.grad, ref_targets.grad.to(dtype), atol=1e-4, rtol=1e-2)
 
-    @parameterized.expand(
-        [(1e-7, torch.float32), (1e-8, torch.float32), (1e-12, torch.float64), (1e-50, torch.float64)]
-    )
+    @parameterized.expand(SMALL_TEMPERATURE_CANCELLATION_CASES)
     def test_small_temperature_cancellation(self, temperature, dtype):
         inputs = torch.ones((2, 4), dtype=dtype, requires_grad=True)
         targets = torch.ones_like(inputs, requires_grad=True)
@@ -101,7 +130,7 @@ class TestContrastiveLoss(unittest.TestCase):
         self.assertEqual(result.dtype, torch.float32)
         torch.testing.assert_close(result, result.new_tensor(expected))
 
-    @parameterized.expand([(torch.float16,), (torch.bfloat16,)])
+    @parameterized.expand(AUTOCAST_DTYPE_CASES)
     def test_cpu_autocast(self, dtype):
         vectors = torch.cat([torch.ones(4, 1), torch.eye(4)], dim=1).to(dtype)
         inputs = vectors[:2].clone().requires_grad_()
@@ -119,9 +148,7 @@ class TestContrastiveLoss(unittest.TestCase):
         targets = torch.tensor([[0.8, -0.4, 0.1], [0.3, 0.6, -0.2]], dtype=torch.float64, requires_grad=True)
         self.assertTrue(torch.autograd.gradcheck(ContrastiveLoss(temperature=0.1), (inputs, targets)))
 
-    @parameterized.expand(
-        [(temperature, dtype) for temperature in (0.01, 0.001) for dtype in (torch.float32, torch.float64)]
-    )
+    @parameterized.expand(LOW_TEMPERATURE_CASES)
     def test_identical_low_temperature(self, temperature, dtype):
         inputs = torch.ones((2, 4), dtype=dtype, requires_grad=True)
         targets = torch.ones((2, 4), dtype=dtype, requires_grad=True)
@@ -132,9 +159,7 @@ class TestContrastiveLoss(unittest.TestCase):
         self.assertTrue(torch.isfinite(inputs.grad).all())
         self.assertTrue(torch.isfinite(targets.grad).all())
 
-    @parameterized.expand(
-        [(temperature, dtype) for temperature in (0.01, 0.001) for dtype in (torch.float32, torch.float64)]
-    )
+    @parameterized.expand(LOW_TEMPERATURE_CASES)
     def test_antipodal_low_temperature(self, temperature, dtype):
         inputs = torch.eye(2, dtype=dtype, requires_grad=True)
         targets = (-torch.eye(2, dtype=dtype)).requires_grad_()
@@ -146,9 +171,7 @@ class TestContrastiveLoss(unittest.TestCase):
         self.assertTrue(torch.isfinite(inputs.grad).all())
         self.assertTrue(torch.isfinite(targets.grad).all())
 
-    @parameterized.expand(
-        [(temperature, dtype) for temperature in (0.5, 0.05, 0.01) for dtype in (torch.float32, torch.float64)]
-    )
+    @parameterized.expand(REFERENCE_CASES)
     def test_reference_loss_and_gradients(self, temperature, dtype):
         inputs = torch.tensor([[1.0, 0.2, -0.3], [-0.1, 0.7, 0.5]], dtype=dtype, requires_grad=True)
         targets = torch.tensor([[0.8, -0.4, 0.1], [0.3, 0.6, -0.2]], dtype=dtype, requires_grad=True)
@@ -200,6 +223,97 @@ class TestContrastiveLoss(unittest.TestCase):
     def check_warning_rasied(self):
         with self.assertWarns(Warning):
             ContrastiveLoss(temperature=0.5, batch_size=1)
+
+
+class TestContrastiveComputeDtype(unittest.TestCase):
+
+    @parameterized.expand([(features, seed) for features in (3, 5, 17) for seed in range(8)])
+    def test_identical_extreme_temperature_gradients(self, features, seed):
+        generator = torch.Generator().manual_seed(seed)
+        vector = torch.randn((1, features), generator=generator)
+        inputs = vector.repeat(2, 1).requires_grad_()
+        targets = vector.repeat(2, 1).requires_grad_()
+        result = ContrastiveLoss(temperature=1e-8, compute_dtype=torch.float64)(inputs, targets)
+        self.assertEqual(result.dtype, torch.float64)
+        torch.testing.assert_close(result, result.new_tensor(math.log(3)))
+        result.backward()
+        # Each cosine is stationary at identical nonzero vectors; its mathematical gradient is zero.
+        torch.testing.assert_close(inputs.grad, torch.zeros_like(inputs), atol=1e-7, rtol=0)
+        torch.testing.assert_close(targets.grad, torch.zeros_like(targets), atol=1e-7, rtol=0)
+
+    @parameterized.expand(CAST_EQUIVALENCE_CASES)
+    def test_equivalent_to_casting_inputs(self, dtype, temperature):
+        vectors = torch.cat([torch.ones(4, 1), torch.eye(4)], dim=1).to(dtype)
+        inputs = vectors[:2].clone().requires_grad_()
+        targets = vectors[2:].clone().requires_grad_()
+        original_inputs, original_targets = inputs.detach().clone(), targets.detach().clone()
+        ref_inputs = inputs.detach().clone().requires_grad_()
+        ref_targets = targets.detach().clone().requires_grad_()
+        result = ContrastiveLoss(temperature=temperature, compute_dtype=torch.float64)(inputs, targets)
+        expected = ContrastiveLoss(temperature=temperature)(ref_inputs.double(), ref_targets.double())
+        torch.testing.assert_close(result, expected, atol=0, rtol=0)
+        result.backward()
+        expected.backward()
+        torch.testing.assert_close(inputs.grad, ref_inputs.grad, atol=0, rtol=0)
+        torch.testing.assert_close(targets.grad, ref_targets.grad, atol=0, rtol=0)
+        torch.testing.assert_close(inputs, original_inputs, atol=0, rtol=0)
+        torch.testing.assert_close(targets, original_targets, atol=0, rtol=0)
+        self.assertTrue(torch.isfinite(inputs.grad).all())
+        self.assertTrue(torch.isfinite(targets.grad).all())
+
+    @parameterized.expand(OUTPUT_DTYPE_CASES)
+    def test_output_dtype(self, input_dtype, compute_dtype):
+        inputs = torch.ones((2, 3), dtype=input_dtype)
+        result = ContrastiveLoss(compute_dtype=compute_dtype)(inputs, inputs)
+        self.assertEqual(result.dtype, input_dtype if compute_dtype is None else compute_dtype)
+
+    @parameterized.expand([(None,), (torch.float32,), (torch.float64,)])
+    def test_mixed_input_dtype_backward(self, compute_dtype):
+        inputs = torch.tensor([[1.0, 0.2, -0.3], [-0.1, 0.7, 0.5]], requires_grad=True)
+        targets = torch.tensor([[0.8, -0.4, 0.1], [0.3, 0.6, -0.2]], dtype=torch.float64, requires_grad=True)
+        ref_inputs = inputs.detach().clone().requires_grad_()
+        ref_targets = targets.detach().clone().requires_grad_()
+        result = ContrastiveLoss(temperature=0.001, compute_dtype=compute_dtype)(inputs, targets)
+        expected_dtype = torch.float64 if compute_dtype is None else compute_dtype
+        expected = ContrastiveLoss(temperature=0.001)(ref_inputs.to(expected_dtype), ref_targets.to(expected_dtype))
+        torch.testing.assert_close(result, expected, atol=0, rtol=0)
+        result.backward()
+        expected.backward()
+        torch.testing.assert_close(inputs.grad, ref_inputs.grad, atol=0, rtol=0)
+        torch.testing.assert_close(targets.grad, ref_targets.grad, atol=0, rtol=0)
+        self.assertEqual(inputs.grad.dtype, torch.float32)
+        self.assertEqual(targets.grad.dtype, torch.float64)
+
+    @parameterized.expand([(torch.float16,), (torch.bfloat16,), (torch.int64,), (torch.bool,), ("float64",)])
+    def test_invalid_compute_dtype(self, compute_dtype):
+        with self.assertRaisesRegex(ValueError, "compute_dtype"):
+            ContrastiveLoss(compute_dtype=compute_dtype)
+
+    @parameterized.expand(AUTOCAST_DTYPE_CASES)
+    def test_cpu_autocast_respects_compute_dtype(self, autocast_dtype):
+        inputs = torch.ones((2, 3), requires_grad=True)
+        targets = torch.ones_like(inputs, requires_grad=True)
+        with torch.autocast(device_type="cpu", dtype=autocast_dtype):
+            result = ContrastiveLoss(temperature=1e-8, compute_dtype=torch.float64)(inputs, targets)
+        self.assertEqual(result.dtype, torch.float64)
+        result.backward()
+        torch.testing.assert_close(inputs.grad, torch.zeros_like(inputs), atol=1e-7, rtol=0)
+        torch.testing.assert_close(targets.grad, torch.zeros_like(targets), atol=1e-7, rtol=0)
+
+    def test_singleton_high_precision(self):
+        inputs = torch.tensor([[0.3, -0.7, 0.2]], requires_grad=True)
+        targets = torch.tensor([[-0.4, 0.1, 0.8]], requires_grad=True)
+        result = ContrastiveLoss(temperature=1e-8, compute_dtype=torch.float64)(inputs, targets)
+        torch.testing.assert_close(result, torch.zeros_like(result))
+        result.backward()
+        torch.testing.assert_close(inputs.grad, torch.zeros_like(inputs))
+        torch.testing.assert_close(targets.grad, torch.zeros_like(targets))
+
+    def test_legacy_arguments_preserved(self):
+        with self.assertWarnsRegex(Warning, "batch_size"):
+            loss = ContrastiveLoss(0.5, 2, torch.float64)
+        inputs = torch.ones((2, 3))
+        self.assertEqual(loss(inputs, inputs).dtype, torch.float64)
 
 
 if __name__ == "__main__":
