@@ -73,6 +73,8 @@ class SurfaceDistanceMetric(CumulativeIterationMetric):
         per_component: whether to compute the Surface Distance on a per-connected component basis. Defaults to ``False``.
     """
 
+    _supports_per_sample_spacing = True
+
     def __init__(
         self,
         include_background: bool = False,

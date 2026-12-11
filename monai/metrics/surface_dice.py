@@ -69,6 +69,8 @@ class SurfaceDiceMetric(CumulativeIterationMetric):
             ignore_index to keep score values comparable.
     """
 
+    _supports_per_sample_spacing = True
+
     def __init__(
         self,
         class_thresholds: list[float],
