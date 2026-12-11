@@ -142,6 +142,27 @@ class TestComputeVariance(unittest.TestCase):
         result = comp_var(**vals)
         np.testing.assert_allclose(result.cpu().numpy(), expected_value, atol=1e-4)
 
+    def test_multichannel_identical_repeats(self):
+        # identical repeats carry no uncertainty, whatever the per-channel probabilities are
+        probs = torch.softmax(torch.randn(1, 3, 4, 4, generator=torch.Generator().manual_seed(0)), dim=1)
+        y_pred = probs.repeat(5, 1, 1, 1).to(_device)
+        np.testing.assert_allclose(compute_variance(y_pred).cpu().numpy(), 0.0, atol=1e-7)
+        result = compute_variance(y_pred, spatial_map=True)
+        self.assertEqual(tuple(result.shape), (4, 4))
+        np.testing.assert_allclose(result.cpu().numpy(), 0.0, atol=1e-7)
+
+    def test_multichannel_mean_of_channel_variances(self):
+        y_pred = torch.rand(6, 3, 5, 5, generator=torch.Generator().manual_seed(1)).to(_device) + 0.1
+        expected = y_pred.cpu().numpy().var(axis=0).mean(axis=0)
+        result = compute_variance(y_pred, spatial_map=True)
+        np.testing.assert_allclose(result.cpu().numpy(), expected, rtol=1e-5)
+
+    def test_input_not_modified(self):
+        y_pred = torch.tensor([[[[0.0, 1.0], [1.0, 1.0]]], [[[1.0, 1.0], [1.0, 1.0]]]], device=_device)
+        original = y_pred.clone()
+        compute_variance(y_pred, threshold=0.5)
+        torch.testing.assert_close(y_pred, original)
+
 
 if __name__ == "__main__":
     unittest.main()
