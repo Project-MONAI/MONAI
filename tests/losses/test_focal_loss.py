@@ -395,9 +395,9 @@ class TestFocalLoss(unittest.TestCase):
         target = torch.randint(0, num_classes, (batch_size, 1, *spatial_dims), device=device)
 
         if include_background:
-            alpha_seq = [0.1, 0.5, 2.0]
+            alpha_seq = [0.1, 0.5, 0.9]
         else:
-            alpha_seq = [0.5, 2.0]
+            alpha_seq = [0.5, 0.9]
 
         loss_func = FocalLoss(
             to_onehot_y=True,
@@ -415,6 +415,25 @@ class TestFocalLoss(unittest.TestCase):
         self.assertTrue(
             result > 0, f"Loss should be positive. params: dev={device}, bg={include_background}, softmax={use_softmax}"
         )
+
+
+class TestFocalLossInvalidParams(unittest.TestCase):
+    """Invalid gamma/alpha must raise instead of silently giving a negative loss."""
+
+    @parameterized.expand([(-1.0,), (float("nan"),), (float("inf"),)])
+    def test_invalid_gamma(self, gamma):
+        with self.assertRaisesRegex(ValueError, "gamma must be"):
+            FocalLoss(gamma=gamma)
+
+    @parameterized.expand([(-0.5,), (1.5,), (2.0,), (float("nan"),), ([0.5, 1.5],), ([-0.1, 0.5],)])
+    def test_invalid_alpha(self, alpha):
+        with self.assertRaisesRegex(ValueError, "alpha must be"):
+            FocalLoss(alpha=alpha)
+
+    @parameterized.expand([(np.float32(0.5),), (torch.tensor(0.5),), (np.array(0.5),)])
+    def test_valid_scalar_alpha(self, alpha):
+        loss = FocalLoss(alpha=alpha)
+        self.assertIsNotNone(loss.alpha)
 
 
 if __name__ == "__main__":
