@@ -350,7 +350,8 @@ class COCOMetric:
             max_det_idx (int): index to select max detection threshold from data
 
         Returns:
-            np.ndarray: AP value
+            float: AP value averaged over the selected classes that have ground truth,
+            or -1 if none of them has ground truth.
         """
         prec = dataset_statistics["precision"]
         if iou_idx is not None:
@@ -358,7 +359,13 @@ class COCOMetric:
         if cls_idx is not None:
             prec = prec[..., cls_idx, :]
         prec = prec[..., max_det_idx]
-        return float(np.mean(prec))
+
+        # classes without (non-ignored) ground truth keep the -1 placeholder and are excluded,
+        # as in pycocotools ``COCOeval.summarize``
+        if len(prec[prec > -1]) == 0:
+            return -1.0
+
+        return float(np.mean(prec[prec > -1]))
 
     @staticmethod
     def _select_ar(

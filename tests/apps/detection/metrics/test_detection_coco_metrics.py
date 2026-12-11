@@ -64,6 +64,40 @@ class TestCOCOMetrics(unittest.TestCase):
         val_epoch_metric_dict = coco_metric(results_metric)[0]
         np.testing.assert_array_less([-16.01], [sum(val_epoch_metric_dict.values())])
 
+    def test_classes_without_gt_excluded_from_map(self):
+        # class 0: two GT boxes, three detections (scores 0.9 TP, 0.8 FP, 0.7 TP). With 101-point
+        # interpolation, precision is 1 at recall thresholds 0..0.5 and 2/3 at 0.51..1.0.
+        # class 1: perfect single detection -> AP = 1. class 2: only a false positive, no GT -> excluded.
+        coco_metric = COCOMetric(
+            classes=["c0", "c1", "c2"], iou_list=[0.5], iou_range=(0.5, 0.95, 0.05), max_detection=[100], verbose=False
+        )
+        gt_boxes = [np.array([[0, 0, 10, 10], [20, 20, 30, 30], [40, 40, 50, 50]], dtype=np.float32)]
+        gt_classes = [np.array([0, 0, 1])]
+        pred_boxes = [
+            np.array(
+                [[0, 0, 10, 10], [60, 60, 70, 70], [20, 20, 30, 30], [40, 40, 50, 50], [80, 80, 90, 90]],
+                dtype=np.float32,
+            )
+        ]
+        pred_classes = [np.array([0, 0, 0, 1, 2])]
+        pred_scores = [np.array([0.9, 0.8, 0.7, 0.6, 0.5], dtype=np.float32)]
+        results_metric = matching_batch(
+            iou_fn=box_iou,
+            iou_thresholds=coco_metric.iou_thresholds,
+            pred_boxes=pred_boxes,
+            pred_classes=pred_classes,
+            pred_scores=pred_scores,
+            gt_boxes=gt_boxes,
+            gt_classes=gt_classes,
+        )
+        out = coco_metric(results_metric)[0]
+        ap_c0 = (51 * 1.0 + 50 * 2 / 3) / 101
+        np.testing.assert_allclose(out["c0_AP_IoU_0.50_MaxDet_100"], ap_c0, rtol=1e-6)
+        np.testing.assert_allclose(out["c1_AP_IoU_0.50_MaxDet_100"], 1.0, rtol=1e-6)
+        self.assertEqual(out["c2_AP_IoU_0.50_MaxDet_100"], -1.0)
+        np.testing.assert_allclose(out["AP_IoU_0.50_MaxDet_100"], (ap_c0 + 1.0) / 2, rtol=1e-6)
+        np.testing.assert_allclose(out["mAP_IoU_0.50_0.95_0.05_MaxDet_100"], (ap_c0 + 1.0) / 2, rtol=1e-6)
+
 
 if __name__ == "__main__":
     unittest.main()
