@@ -18,6 +18,15 @@ import torch
 from monai.metrics import AbsoluteVolumeDifferenceMetric, compute_absolute_volume_difference
 
 
+def _large_float_pair() -> tuple[torch.Tensor, torch.Tensor]:
+    """Build float32 masks with more than 2**24 voxels in one channel whose volumes differ by one voxel."""
+    side = 4097  # 4097 * 4097 = 16,785,409 voxels, just above 2**24
+    y = torch.ones(1, 1, side, side)
+    y_pred = y.clone()
+    y_pred.view(-1)[0] = 0.0
+    return y_pred, y
+
+
 class TestComputeAbsoluteVolumeDifference(unittest.TestCase):
     """Tests for the standalone compute_absolute_volume_difference function."""
 
@@ -101,6 +110,21 @@ class TestComputeAbsoluteVolumeDifference(unittest.TestCase):
         result = compute_absolute_volume_difference(y_pred=y, y=y, ignore_empty=False)
         self.assertEqual(result.shape, torch.Size([4, 5]))
 
+    def test_empty_batch(self):
+        """An empty batch should give an empty result rather than an error."""
+        y = torch.zeros(0, 1, 4, 4)
+        result = compute_absolute_volume_difference(y_pred=y, y=y, ignore_empty=False)
+        self.assertEqual(result.shape, torch.Size([0, 1]))
+
+    def test_large_float_volume_is_exact(self):
+        """AVD stays exact for float32 masks with more than 2**24 voxels in a channel."""
+        # float32 holds integers exactly only up to 2**24, so summing these masks in float32 reports 0 here
+        y_pred, y = _large_float_pair()
+        self.assertGreater(y[0, 0].numel(), 2**24)
+        result = compute_absolute_volume_difference(y_pred=y_pred, y=y)
+        self.assertEqual(result.dtype, torch.float32)
+        self.assertEqual(result.item(), 1.0)
+
 
 class TestAbsoluteVolumeDifferenceMetric(unittest.TestCase):
     """Tests for the AbsoluteVolumeDifferenceMetric class (cumulative interface)."""
@@ -144,6 +168,13 @@ class TestAbsoluteVolumeDifferenceMetric(unittest.TestCase):
         agg = metric.aggregate()
         self.assertAlmostEqual(agg.item(), 2.0)
         metric.reset()
+
+    def test_large_float_volume_is_exact(self):
+        """The metric aggregates the exact AVD for float32 masks with more than 2**24 voxels."""
+        y_pred, y = _large_float_pair()
+        metric = AbsoluteVolumeDifferenceMetric()
+        metric(y_pred, y)
+        self.assertEqual(metric.aggregate().item(), 1.0)
 
     def test_reset_clears_buffer(self):
         """Calling reset() should clear the buffer so a subsequent aggregate() raises."""
