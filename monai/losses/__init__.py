@@ -14,6 +14,7 @@ from __future__ import annotations
 from .adversarial_loss import PatchAdversarialLoss
 from .aucm_loss import AUCMLoss
 from .barlow_twins import BarlowTwinsLoss
+from .blob_loss import BlobLoss
 from .boundary_loss import BoundaryLoss
 from .calibration import HardL1ACELoss, SoftL1ACELoss
 from .cldice import SoftclDiceLoss, SoftDiceclDiceLoss

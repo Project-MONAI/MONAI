@@ -23,7 +23,7 @@ typically used for.
         ``GeneralizedWassersteinDiceLoss``, ``generalized_wasserstein_dice``,
         ``DiceCELoss``, ``dice_ce``, ``DiceFocalLoss``, ``dice_focal``,
         ``GeneralizedDiceFocalLoss``, ``generalized_dice_focal``, ``FocalLoss``,
-        ``TverskyLoss``, ``ContrastiveLoss``, ``BarlowTwinsLoss``, ``BoundaryLoss``,
+        ``TverskyLoss``, ``ContrastiveLoss``, ``BarlowTwinsLoss``, ``BlobLoss``, ``BoundaryLoss``,
         ``HausdorffDTLoss``, ``LogHausdorffDTLoss``, ``SoftclDiceLoss``,
         ``SoftDiceclDiceLoss``, ``NACLLoss``, ``MCCLoss``, ``AsymmetricUnifiedFocalLoss``
     * - `Classification`_
@@ -129,6 +129,11 @@ Losses for semantic segmentation, region-overlap and imbalanced-label objectives
 `BarlowTwinsLoss`
 ~~~~~~~~~~~~~~~~~
 .. autoclass:: BarlowTwinsLoss
+    :members:
+
+`BlobLoss`
+~~~~~~~~~~
+.. autoclass:: BlobLoss
     :members:
 
 `BoundaryLoss`
