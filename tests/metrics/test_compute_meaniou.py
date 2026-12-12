@@ -188,6 +188,17 @@ TEST_CASE_12 = [
 
 class TestComputeMeanIoU(unittest.TestCase):
 
+    @parameterized.expand([(torch.float16, 192, 192), (torch.float16, 256, 128), (torch.bfloat16, 257, 256)])
+    def test_low_precision_masks(self, dtype, size, pred_size):
+        # A perfect match can overflow when adding two finite half-precision volumes.
+        y = torch.ones((1, 1, size, 256), dtype=dtype, device=_device)
+        y_pred = y.clone()
+        y_pred[:, :, pred_size:] = 0
+
+        score = compute_iou(y_pred, y)
+        expected = torch.tensor([[pred_size / size]], device=_device)
+        torch.testing.assert_close(score.float(), expected)
+
     @parameterized.expand([TEST_CASE_1, TEST_CASE_2, TEST_CASE_9, TEST_CASE_11, TEST_CASE_12])
     def test_value(self, input_data, expected_value):
         result = compute_iou(**input_data)

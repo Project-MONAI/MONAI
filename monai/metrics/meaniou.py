@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import torch
 
-from monai.metrics.utils import create_ignore_mask, do_metric_reduction, ignore_background
+from monai.metrics.utils import _sum_spatial, create_ignore_mask, do_metric_reduction, ignore_background
 from monai.utils import MetricReduction
 
 from .metric import CumulativeIterationMetric
@@ -162,13 +162,9 @@ def compute_iou(
         y_pred = y_pred * mask
         y = y * mask
 
-    # reducing only spatial dimensions (not batch nor channels)
-    n_len = len(y_pred.shape)
-    reduce_axis = list(range(2, n_len))
-    intersection = torch.sum(y * y_pred, dim=reduce_axis)
-
-    y_o = torch.sum(y, reduce_axis)
-    y_pred_o = torch.sum(y_pred, dim=reduce_axis)
+    intersection = _sum_spatial(y * y_pred)
+    y_o = _sum_spatial(y)
+    y_pred_o = _sum_spatial(y_pred)
     union = y_o + y_pred_o - intersection
 
     if ignore_empty:
