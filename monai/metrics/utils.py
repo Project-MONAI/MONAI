@@ -86,6 +86,12 @@ def ignore_background(
     return y_pred, y
 
 
+def _sum_spatial(x: torch.Tensor) -> torch.Tensor:
+    """Sum over spatial dimensions without storing voxel counts in half precision."""
+    dtype = torch.float32 if x.dtype in (torch.float16, torch.bfloat16) else None
+    return torch.sum(x, dim=tuple(range(2, x.ndim)), dtype=dtype)
+
+
 def create_ignore_mask(y: torch.Tensor, ignore_index: int | None) -> torch.Tensor | None:
     """
     Create a spatial mask for ignore_index functionality.

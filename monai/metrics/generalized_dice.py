@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import torch
 
-from monai.metrics.utils import create_ignore_mask, do_metric_reduction
+from monai.metrics.utils import _sum_spatial, create_ignore_mask, do_metric_reduction
 from monai.utils import MetricReduction, Weight, deprecated_arg, look_up_option
 
 from .metric import CumulativeIterationMetric
@@ -188,10 +188,9 @@ def compute_generalized_dice(
         return torch.zeros(y_pred.shape[0], 1, device=y_pred.device)
 
     # Reducing only spatial dimensions (not batch nor channels), compute the intersection and non-weighted denominator
-    reduce_axis = list(range(2, y_pred.dim()))
-    intersection = torch.sum(y[:, channels_to_use, ...] * y_pred[:, channels_to_use, ...], dim=reduce_axis)
-    y_o = torch.sum(y[:, channels_to_use, ...], dim=reduce_axis)
-    y_pred_o = torch.sum(y_pred[:, channels_to_use, ...], dim=reduce_axis)
+    intersection = _sum_spatial(y[:, channels_to_use, ...] * y_pred[:, channels_to_use, ...])
+    y_o = _sum_spatial(y[:, channels_to_use, ...])
+    y_pred_o = _sum_spatial(y_pred[:, channels_to_use, ...])
 
     denominator = y_o + y_pred_o
 
