@@ -192,6 +192,23 @@ class TestSoftDiceclDiceLoss(unittest.TestCase):
         result = loss(input_tensor, target)
         self.assertTrue(torch.isfinite(result).all())
 
+    @parameterized.expand([[(8, 8)], [(6, 6, 6)]])
+    def test_none_reduction_combines_each_batch_item_with_itself(self, spatial_shape):
+        generator = torch.Generator().manual_seed(0)
+        batch, num_classes, alpha = 3, 2, 0.3
+        input_tensor = torch.rand((batch, num_classes, *spatial_shape), generator=generator)
+        target = (torch.rand((batch, num_classes, *spatial_shape), generator=generator) > 0.5).float()
+        loss = SoftDiceclDiceLoss(alpha=alpha, reduction="none")
+        result = loss(input_tensor, target)
+
+        dice = loss.dice(input_tensor, target)
+        cldice = loss.cldice(input_tensor, target)
+        expected = (1 - alpha) * dice + alpha * cldice.view(batch, *([1] * (dice.dim() - 1)))
+        self.assertEqual(result.shape, dice.shape)
+        np.testing.assert_allclose(result.numpy(), expected.numpy(), rtol=1e-6)
+        mean_result = SoftDiceclDiceLoss(alpha=alpha)(input_tensor, target)
+        np.testing.assert_allclose(result.mean().item(), mean_result.item(), rtol=1e-6)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -373,6 +373,10 @@ class SoftDiceclDiceLoss(_Loss):
 
         dice_loss = self.dice(input, target)
         cldice_loss = self.cldice(input, target)
+        if self.cldice.reduction == LossReduction.NONE.value:
+            # clDice gives one value per batch item, shape (B,), and Dice one per item and class, shape (B, N, 1, ...).
+            # Align the batch dimension so each item's clDice is added to that item's Dice values only.
+            cldice_loss = cldice_loss.view(-1, *([1] * (dice_loss.dim() - 1)))
         total_loss: torch.Tensor = (1.0 - self.alpha) * dice_loss + self.alpha * cldice_loss
 
         return total_loss
