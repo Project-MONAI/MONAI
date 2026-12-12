@@ -55,10 +55,15 @@ class DistributedSampler(_TorchDistributedSampler):
             data_len = len(dataset)  # type: ignore
             if data_len < self.num_replicas:
                 raise ValueError("the dataset length is less than the number of participating ranks.")
-            extra_size = self.total_size - data_len
-            if self.rank + extra_size >= self.num_replicas:
-                self.num_samples -= 1
-            self.total_size = data_len
+            if not self.drop_last:
+                # With drop_last=True the parent sampler already drops the remainder, so every
+                # rank gets the same number of samples and there is no uneven tail to adjust
+                # for. Applying the adjustment below on top of it corrupts num_samples /
+                # total_size and torch's __iter__ then raises an AssertionError.
+                extra_size = self.total_size - data_len
+                if self.rank + extra_size >= self.num_replicas:
+                    self.num_samples -= 1
+                self.total_size = data_len
 
 
 class DistributedWeightedRandomSampler(DistributedSampler):
