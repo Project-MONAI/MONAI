@@ -27,7 +27,15 @@ __all__ = ["BlobLoss"]
 
 
 def _loss_has_activation(loss_fn: Callable) -> bool:
-    """Return True if a MONAI-style loss callable applies its own input activation."""
+    """Return True if a MONAI-style loss callable applies its own input activation.
+
+    Args:
+        loss_fn: loss callable or ``nn.Module`` to inspect for ``sigmoid``, ``softmax``, or
+            ``other_act`` attributes.
+
+    Returns:
+        ``True`` if ``loss_fn`` has any built-in input activation enabled, ``False`` otherwise.
+    """
     return bool(
         getattr(loss_fn, "sigmoid", False)
         or getattr(loss_fn, "softmax", False)
@@ -193,7 +201,17 @@ class BlobLoss(_Loss):
         self.blob_loss = blob_loss
 
     def _dice_loss_from_stats(self, tp: torch.Tensor, pred_o: torch.Tensor, ground_o: torch.Tensor) -> torch.Tensor:
-        """Compute soft Dice or Jaccard loss from intersection and marginal sums."""
+        """Compute soft Dice or Jaccard loss from intersection and marginal sums.
+
+        Args:
+            tp: intersection sums of shape ``(B, C)`` or ``(K,)`` in ``calc_dtype``.
+            pred_o: predicted marginal sums (or squared sums when ``self.squared_pred=True``)
+                matching ``tp.shape`` and ``tp.dtype``.
+            ground_o: target marginal sums matching ``tp.shape`` and ``tp.dtype``.
+
+        Returns:
+            Soft Dice or Jaccard loss tensor of the same shape and dtype as ``tp``.
+        """
         numerator = 2.0 * tp + self.smooth_nr
         if self.jaccard:
             denominator = 2.0 * (pred_o + ground_o - tp) + self.smooth_dr
@@ -204,16 +222,42 @@ class BlobLoss(_Loss):
 
     @staticmethod
     def _reduce_custom_loss(loss_val: torch.Tensor, valid_mask: torch.Tensor | None = None) -> torch.Tensor:
-        """Reduce a custom loss callable's output to a scalar tensor."""
+        """Reduce a custom loss callable's output to a scalar tensor.
+
+        For voxel-wise outputs matching ``valid_mask.shape``, computes the masked mean in at least
+        ``float32`` (preserving ``float64``) so low-precision ``float16``/``bfloat16`` voxel sums
+        do not overflow on large volumes, then casts back to ``loss_val.dtype``.
+
+        Args:
+            loss_val: output tensor returned by ``main_loss`` or ``blob_loss`` (scalar, voxel-wise
+                tensor of shape ``(1, 1, *spatial)``, or arbitrary tensor).
+            valid_mask: optional binary float mask of shape ``(1, 1, *spatial)`` with ``1`` on
+                valid voxels and ``0`` on masked-out foreground blobs.
+
+        Returns:
+            Scalar tensor reduced from ``loss_val`` in ``loss_val.dtype``.
+        """
         if loss_val.numel() == 1:
             return loss_val.reshape(())
         if valid_mask is not None and loss_val.shape == valid_mask.shape:
-            denom = valid_mask.sum().clamp_min(1.0)
-            return (loss_val * valid_mask).sum() / denom
+            acc_dtype = torch.float32 if loss_val.dtype in (torch.float16, torch.bfloat16) else loss_val.dtype
+            mask_acc = valid_mask.to(dtype=acc_dtype)
+            denom = mask_acc.sum().clamp_min(1.0)
+            return ((loss_val.to(dtype=acc_dtype) * mask_acc).sum() / denom).to(dtype=loss_val.dtype)
         return loss_val.mean()
 
     def _compute_main_loss(self, probs: torch.Tensor, target: torch.Tensor, calc_dtype: torch.dtype) -> torch.Tensor:
-        """Compute the global per-(batch, channel) loss tensor of shape (B, C)."""
+        """Compute the global per-(batch, channel) loss tensor of shape ``(B, C)``.
+
+        Args:
+            probs: post-activation prediction tensor of shape ``(B, C, *spatial)``.
+            target: binary/one-hot target tensor of shape ``(B, C, *spatial)``.
+            calc_dtype: accumulation dtype (``float32`` for ``float16``/``bfloat16`` inputs,
+                otherwise matching ``probs.dtype``).
+
+        Returns:
+            Global loss tensor of shape ``(B, C)`` in ``calc_dtype``.
+        """
         if self.main_loss is None:
             p_calc = probs.to(calc_dtype)
             y_calc = target.to(calc_dtype)
@@ -238,7 +282,22 @@ class BlobLoss(_Loss):
     def _compute_blob_loss_single(
         self, prob_bc: torch.Tensor, cc_np: np.ndarray, num_blobs: int, calc_dtype: torch.dtype
     ) -> torch.Tensor:
-        """Compute the mean per-blob loss for a single (batch, channel) probability map."""
+        """Compute the mean per-blob loss for a single ``(batch, channel)`` probability map.
+
+        Uses a single-pass ``scatter_add`` reduction in ``calc_dtype`` for default soft Dice/Jaccard,
+        or evaluates ``self.blob_loss`` per component with other foreground blobs masked out.
+
+        Args:
+            prob_bc: post-activation probability map of shape ``(*spatial)``.
+            cc_np: integer connected-component label array of shape ``(*spatial)`` with background
+                ``0`` and blobs ``1..num_blobs``.
+            num_blobs: number of connected foreground components (``>= 1``).
+            calc_dtype: accumulation dtype (at least ``float32`` for half-precision inputs).
+
+        Returns:
+            Scalar tensor containing the mean loss across all ``num_blobs`` components in
+            ``calc_dtype``.
+        """
         device = prob_bc.device
         cc_tensor = torch.as_tensor(cc_np, dtype=torch.long, device=device)
 
@@ -281,6 +340,11 @@ class BlobLoss(_Loss):
             target: ground truth of shape ``BNHW[D]``, ``B1HW[D]``, or ``BHW[D]`` (when
                 ``to_onehot_y=True``).
 
+        Returns:
+            Scalar loss tensor when ``self.reduction`` is ``"mean"`` or ``"sum"``, or a per-sample
+            and per-channel loss tensor of shape ``(B, C')`` when ``self.reduction`` is ``"none"``
+            (where ``C'`` reflects ``include_background``), in ``input.dtype``.
+
         Raises:
             ValueError: If ``input`` is not 4D or 5D, ``connectivity`` exceeds ``spatial_dims``,
                 or ``self.reduction`` is not one of ``["mean", "sum", "none"]``.
@@ -312,11 +376,11 @@ class BlobLoss(_Loss):
             input = self.other_act(input)
 
         if self.to_onehot_y:
+            if target.dim() == input.dim() - 1:
+                target = target.unsqueeze(dim=1)
             if n_pred_ch == 1:
                 warnings.warn("single channel prediction, `to_onehot_y=True` ignored.", stacklevel=2)
             else:
-                if target.dim() == input.dim() - 1:
-                    target = target.unsqueeze(dim=1)
                 target = one_hot(target, num_classes=n_pred_ch)
 
         if not self.include_background:

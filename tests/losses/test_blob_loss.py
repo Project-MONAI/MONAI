@@ -27,6 +27,7 @@ _, has_scipy = optional_import("scipy")
 
 
 def _make_two_blob_2d(device: str = "cpu") -> torch.Tensor:
+    """Create a synthetic 2D binary mask containing one 4x4 blob and one 2x2 blob."""
     target = torch.zeros((1, 1, 12, 12), device=device)
     target[:, :, 1:5, 1:5] = 1.0  # 16 pixels
     target[:, :, 9:11, 9:11] = 1.0  # 4 pixels
@@ -34,7 +35,7 @@ def _make_two_blob_2d(device: str = "cpu") -> torch.Tensor:
 
 
 def _make_two_blob_3d(device: str = "cpu") -> torch.Tensor:
-    # One large 10x10x10 blob (1000 voxels) and one tiny 2x2x2 blob (8 voxels)
+    """Create a synthetic 3D binary mask containing one 10x10x10 blob and one 2x2x2 blob."""
     target = torch.zeros((1, 1, 16, 16, 16), device=device)
     target[:, :, 1:11, 1:11, 1:11] = 1.0
     target[:, :, 13:15, 13:15, 13:15] = 1.0
@@ -102,6 +103,7 @@ class TestBlobLossValidation(unittest.TestCase):
     """Parameter validation tests that do not require SciPy."""
 
     def test_invalid_init_options(self):
+        """Invalid constructor flags, weights, and callables raise ValueError or TypeError."""
         with self.assertRaises(ValueError):
             BlobLoss(sigmoid=True, softmax=True)
         with self.assertRaises(ValueError):
@@ -142,6 +144,7 @@ class TestBlobLossValidation(unittest.TestCase):
             BlobLoss(sigmoid=True, main_loss=DiceLoss(sigmoid=True))
 
     def test_dimension_and_shape_validation(self):
+        """Unsupported tensor ranks, shape mismatches, and invalid connectivity raise errors."""
         loss = BlobLoss(alpha=1.0, beta=0.0)
         with self.assertRaises(ValueError):
             loss(torch.ones((1, 1, 8)), torch.ones((1, 1, 8)))
@@ -155,8 +158,11 @@ class TestBlobLossValidation(unittest.TestCase):
 
 @skipUnless(has_scipy, "Scipy required")
 class TestBlobLoss(unittest.TestCase):
+    """Functional, numerical, and gradient tests for BlobLoss."""
+
     @parameterized.expand(RUN_CASES)
     def test_runs_and_backward(self, loss_params, input_data):
+        """Forward and backward passes produce finite scalar loss and finite input gradients."""
         loss_fn = BlobLoss(**loss_params)
         pred = input_data["input"].clone().detach().requires_grad_(True)
         target = input_data["target"]
@@ -221,6 +227,7 @@ class TestBlobLoss(unittest.TestCase):
             np.testing.assert_allclose(blob_val.numpy(), dice_val.numpy(), atol=1e-6, rtol=1e-5)
 
     def test_beta_zero_matches_scaled_main_loss(self):
+        """Setting beta=0 disables the blob term and reduces to alpha * main_loss."""
         torch.manual_seed(11)
         target = _make_two_blob_2d()
         logits = torch.randn_like(target)
@@ -320,6 +327,7 @@ class TestBlobLoss(unittest.TestCase):
         np.testing.assert_allclose(loss_8conn.item(), 1.0 / 9.0, atol=1e-4)
 
     def test_custom_blob_and_main_loss_callables(self):
+        """Custom MONAI losses, voxel-wise PyTorch losses, and plain callables all backpropagate cleanly."""
         torch.manual_seed(3)
         target = _make_two_blob_2d()
         logits = torch.randn_like(target, requires_grad=True)
@@ -348,6 +356,7 @@ class TestBlobLoss(unittest.TestCase):
         self.assertTrue(torch.isfinite(logits3.grad).all())
 
     def test_reduction_modes_and_shapes(self):
+        """Reduction modes (none, mean, sum) and include_background produce expected shapes and values."""
         torch.manual_seed(5)
         logits = torch.randn((3, 3, 8, 8))
         target = torch.zeros((3, 3, 8, 8))
@@ -371,6 +380,7 @@ class TestBlobLoss(unittest.TestCase):
         np.testing.assert_allclose(none_fg.numpy(), none_all[:, 1:].numpy(), atol=1e-6)
 
     def test_single_channel_options_warn_and_are_ignored(self):
+        """Single-channel predictions warn and ignore softmax, to_onehot_y, and include_background=False."""
         target = _make_two_blob_2d()
         logits = torch.randn_like(target, requires_grad=True)
 
@@ -384,11 +394,36 @@ class TestBlobLoss(unittest.TestCase):
             val = BlobLoss(to_onehot_y=True)(logits.detach(), target)
         self.assertTrue(torch.isfinite(val))
 
+        # Channel-less target (B, H, W) with single-channel input (B, 1, H, W) and to_onehot_y=True
+        with self.assertWarns(Warning):
+            val_channelless = BlobLoss(to_onehot_y=True)(logits.detach(), target.squeeze(1))
+        self.assertTrue(torch.isfinite(val_channelless))
+        np.testing.assert_allclose(val_channelless.numpy(), val.numpy(), atol=1e-6)
+
         with self.assertWarns(Warning):
             val = BlobLoss(include_background=False)(logits.detach(), target)
         self.assertTrue(torch.isfinite(val))
 
+    def test_float16_custom_voxelwise_loss_no_overflow(self):
+        """Masked voxel-wise custom losses on >65,504 float16 voxels accumulate in float32 without overflow."""
+        target_f32 = torch.zeros((1, 1, 256, 260), dtype=torch.float32)  # 66,560 voxels > float16 max (65,504)
+        target_f32[:, :, 10:30, 10:30] = 1.0
+        target_f32[:, :, 200:210, 200:210] = 1.0
+        probs_f32 = torch.full_like(target_f32, 0.2)
+        probs_f32[target_f32 > 0.5] = 0.8
+
+        mse_none = nn.MSELoss(reduction="none")
+        loss_fn = BlobLoss(alpha=0.0, beta=1.0, blob_loss=mse_none)
+
+        val_f32 = loss_fn(probs_f32, target_f32)
+        val_f16 = loss_fn(probs_f32.to(torch.float16), target_f32.to(torch.float16))
+        self.assertEqual(val_f16.dtype, torch.float16)
+        self.assertTrue(torch.isfinite(val_f16))
+        self.assertGreater(val_f16.item(), 0.0)
+        np.testing.assert_allclose(val_f16.float().item(), val_f32.item(), atol=1e-3, rtol=1e-2)
+
     def test_dtypes_and_metatensor(self):
+        """Float32, float64, bfloat16, and MetaTensor inputs preserve dtypes and finite gradients."""
         torch.manual_seed(9)
         target_f32 = _make_two_blob_2d()
         for dtype in (torch.float32, torch.float64, torch.bfloat16):
