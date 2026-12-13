@@ -344,7 +344,7 @@ class DiffusionModelUNetMaisi(nn.Module):
             h, res_samples = downsample_block(hidden_states=h, temb=emb, context=context)
             down_block_res_samples.extend(res_samples)
 
-        # Additional residual conections for Controlnets
+        # Additional residual connections for Controlnets
         if down_block_additional_residuals is not None:
             new_down_block_res_samples: list[torch.Tensor] = []
             for down_block_res_sample, down_block_additional_residual in zip(
@@ -401,7 +401,7 @@ class DiffusionModelUNetMaisi(nn.Module):
         h, _updated_down_block_res_samples = self._apply_down_blocks(h, emb, context, down_block_additional_residuals)
         h = self.middle_block(h, emb, context)
 
-        # Additional residual conections for Controlnets
+        # Additional residual connections for Controlnets
         if mid_block_additional_residual is not None:
             h += mid_block_additional_residual
 

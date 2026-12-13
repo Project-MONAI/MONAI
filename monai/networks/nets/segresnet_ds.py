@@ -448,7 +448,7 @@ class SegResNetDS(nn.Module):
 
 class SegResNetDS2(SegResNetDS):
     """
-    SegResNetDS2 adds an additional decorder branch to SegResNetDS and is the image encoder of VISTA3D
+    SegResNetDS2 adds an additional decoder branch to SegResNetDS and is the image encoder of VISTA3D
      <https://arxiv.org/abs/2406.05285>`_.
 
     Args:

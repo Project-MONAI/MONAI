@@ -1,7 +1,7 @@
 # What's new in 1.4
 
 - MAISI: state-of-the-art 3D Latent Diffusion Model
-- VISTA-3D: interactive foundation model for segmenting and anotating human anatomies
+- VISTA-3D: interactive foundation model for segmenting and annotating human anatomies
 - VISTA-2D: cell segmentation pipeline
 - Integrating MONAI Generative into MONAI core
 - Lazy TensorRT export via `trt_compile`

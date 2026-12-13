@@ -263,7 +263,7 @@ class ThreadContainer(Thread):
     """
     Contains a running `Engine` object within a separate thread from main thread in a Jupyter notebook. This
     allows an engine to begin a run in the background and allow the starting notebook cell to complete. A
-    user can thus start a run and then navigate away from the notebook without concern for loosing connection
+    user can thus start a run and then navigate away from the notebook without concern for losing connection
     with the running cell. All output is acquired through methods which synchronize with the running engine
     using an internal `lock` member, acquiring this lock allows the engine to be inspected while it's prevented
     from starting the next iteration.

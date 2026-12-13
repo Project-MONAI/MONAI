@@ -413,7 +413,7 @@ class TciaDataset(Randomizable, CacheDataset):
     always be consistent for each dicom file. Therefore, to avoid creating different format of labels, please use
     the `label_dict` argument of `PydicomReader` when calling the `LoadImaged` transform. The prepared label dicts
     of collections that are mentioned above is also saved in: `monai.apps.tcia.TCIA_LABEL_DICT`. You can also refer
-    to the second example bellow.
+    to the second example below.
 
 
     This class is based on :py:class:`monai.data.CacheDataset` to accelerate the training process.

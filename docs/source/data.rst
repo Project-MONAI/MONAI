@@ -216,7 +216,7 @@ Synthetic
   :members:
 
 
-Ouput folder layout
+Output folder layout
 -------------------
 .. automodule:: monai.data.folder_layout
   :members:

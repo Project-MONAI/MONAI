@@ -51,7 +51,7 @@ class Warp(nn.Module):
 
         - jitter: bool, default=False
             Define reference grid on non-integer values
-            Reference: B. Likar and F. Pernus. A heirarchical approach to elastic registration
+            Reference: B. Likar and F. Pernus. A hierarchical approach to elastic registration
             based on mutual information. Image and Vision Computing, 19:33-44, 2001.
 
         Note that using ``mode="nearest"`` makes the warping operation effectively non-differentiable:

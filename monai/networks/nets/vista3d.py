@@ -355,7 +355,7 @@ class VISTA3D(nn.Module):
             input_images: [1, 1, H, W, D]
             point_coords: [B, N, 3]
             point_labels: [B, N], -1 represents padding. 0/1 means negative/positive points for regular class.
-                2/3 means negative/postive ponits for special supported class like tumor.
+                2/3 means negative/positive points for special supported class like tumor.
             class_vector: [B, 1], the global class index.
             prompt_class: [B, 1], the global class index. This value is associated with point_coords to identify if
                 the points are for zero-shot or supported class. When class_vector and point_coords are both
@@ -364,7 +364,7 @@ class VISTA3D(nn.Module):
             patch_coords: a list of sequence of the python slice objects representing the patch coordinates during sliding window
                 inference. This value is passed from sliding_window_inferer.
                 This is an indicator for training phase or validation phase.
-                Notice for sliding window batch size > 1 (only supported by automatic segmentation), patch_coords will inlcude
+                Notice for sliding window batch size > 1 (only supported by automatic segmentation), patch_coords will include
                 coordinates of multiple patches. If point prompts are included, the batch size can only be one and all the
                 functions using patch_coords will by default use patch_coords[0].
             labels: [1, 1, H, W, D], the groundtruth label tensor, only used for point-only evaluation
@@ -374,7 +374,7 @@ class VISTA3D(nn.Module):
             prev_mask: [B, N, H_fullsize, W_fullsize, D_fullsize].
                 This is the transposed raw output from sliding_window_inferer before any postprocessing.
                 When user click points to perform auto-results correction, this can be the auto-results.
-            radius: single float value controling the gaussian blur when combining point and auto results.
+            radius: single float value controlling the gaussian blur when combining point and auto results.
                 The gaussian combine is not used in VISTA3D training but might be useful for finetuning purposes.
             val_point_sampler: function used to sample points from labels. This is only used for point-only evaluation.
             transpose: bool. If true, the output will be transposed to be [1, B, H, W, D]. Required to be true if calling from

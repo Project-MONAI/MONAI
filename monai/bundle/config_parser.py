@@ -525,7 +525,7 @@ class ConfigParser:
 
         Args:
             f: filepath of the config file, the content must be a dictionary,
-                if providing a list of files, wil merge the content of them.
+                if providing a list of files, will merge the content of them.
                 if providing a dictionary directly, use it as config.
             kwargs: other arguments for ``json.load`` or ``yaml.safe_load``, depends on the file format.
 

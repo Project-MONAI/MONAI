@@ -182,7 +182,7 @@ class ATSSMatcher(Matcher):
                 Smaller value will result in a higher matcher threshold and less matched candidates.
             similarity_fn: function for similarity computation between boxes and anchors
             center_in_gt: If False (default), matched anchor center points do not need
-                to lie withing the ground truth box. Recommend False for small objects.
+                to lie within the ground truth box. Recommend False for small objects.
                 If True, will result in a strict matcher and less matched candidates.
             debug: if True, will print the matcher threshold in order to
                 tune ``num_candidates`` and ``center_in_gt``.

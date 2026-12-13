@@ -1040,7 +1040,7 @@ class GeneralizedDiceFocalLoss(_Loss):
         gamma (float, optional): value of the exponent gamma in the definition of the Focal loss. Defaults to 2.0.
         weight (Optional[Union[Sequence[float], float, int, torch.Tensor]], optional): weights to apply to
             the voxels of each class. If None no weights are applied. The input can be a single value
-            (same weight for all classes), a sequence of values (the length of the sequence hould be the same as
+            (same weight for all classes), a sequence of values (the length of the sequence should be the same as
             the number of classes). Defaults to None.
         lambda_gdl (float, optional): the trade-off weight value for Generalized Dice Loss. The value should be
             no less than 0.0. Defaults to 1.0.
