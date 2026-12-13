@@ -11,9 +11,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from typing import Any
+
+import numpy as np
 import torch
 
-from monai.metrics.utils import do_metric_reduction, ignore_background
+from monai.metrics.utils import do_metric_reduction, ignore_background, prepare_spacing
 from monai.utils import MetricReduction
 
 from .metric import CumulativeIterationMetric
@@ -33,9 +37,10 @@ class AbsoluteVolumeDifferenceMetric(CumulativeIterationMetric):
 
     .. note::
         For 2D inputs this computes the difference in foreground **areas** rather than
-        volumes.  In all cases the returned values are raw voxel/pixel counts and are
-        **not** scaled by the voxel/pixel spacing, so they are not expressed in the
-        physical units of the original image.
+        volumes.  By default (``spacing=None``), the returned values are raw voxel/pixel
+        counts.  When ``spacing`` is provided via ``metric(y_pred, y, spacing=...)``,
+        each sample's difference is scaled by its voxel volume (or pixel area in 2D) to
+        express results in physical units.
 
     Reference:
         Bogunovic et al. (2019). RETOUCH: The Retinal OCT Fluid Detection and
@@ -96,11 +101,15 @@ class AbsoluteVolumeDifferenceMetric(CumulativeIterationMetric):
         self.get_not_nans = get_not_nans
         self.ignore_empty = ignore_empty
 
-    def _compute_tensor(self, y_pred: torch.Tensor, y: torch.Tensor) -> torch.Tensor:  # type: ignore[override]
+    def _compute_tensor(  # type: ignore[override]
+        self, y_pred: torch.Tensor, y: torch.Tensor, **kwargs: Any
+    ) -> torch.Tensor:
         """
         Args:
             y_pred: binarized prediction tensor, shape BCHW[D].
             y: binarized ground-truth tensor, shape BCHW[D].
+            kwargs: additional parameters, e.g. ``spacing`` passed to
+                :py:func:`compute_absolute_volume_difference`.
 
         Raises:
             ValueError: when ``y_pred`` has fewer than three dimensions.
@@ -110,7 +119,11 @@ class AbsoluteVolumeDifferenceMetric(CumulativeIterationMetric):
                 f"y_pred should have at least 3 dimensions (batch, channel, spatial), got {y_pred.ndimension()}."
             )
         return compute_absolute_volume_difference(
-            y_pred=y_pred, y=y, include_background=self.include_background, ignore_empty=self.ignore_empty
+            y_pred=y_pred,
+            y=y,
+            include_background=self.include_background,
+            ignore_empty=self.ignore_empty,
+            spacing=kwargs.get("spacing"),
         )
 
     def aggregate(
@@ -130,17 +143,50 @@ class AbsoluteVolumeDifferenceMetric(CumulativeIterationMetric):
         return (f, not_nans) if self.get_not_nans else f
 
 
+def _compute_voxel_volumes(
+    spacing: int | float | np.ndarray | Sequence[int | float | np.ndarray | Sequence[int | float]],
+    batch_size: int,
+    img_dim: int,
+) -> list[float]:
+    """Resolve per-sample voxel volume (or pixel area) scaling factors from ``spacing``."""
+    spacing_list = prepare_spacing(spacing=spacing, batch_size=batch_size, img_dim=img_dim)
+    voxel_volumes: list[float] = []
+    for item in spacing_list:
+        if item is None:
+            voxel_volumes.append(1.0)
+        elif isinstance(item, bool):
+            raise ValueError(f"spacing must be positive numeric values, got {item}.")
+        elif isinstance(item, (int, float, np.number)):
+            val = float(item)
+            if not np.isfinite(val) or val <= 0:
+                raise ValueError(f"spacing must contain positive finite values, got {item}.")
+            voxel_volumes.append(val**img_dim)
+        else:
+            if isinstance(item, (Sequence, np.ndarray)) and any(isinstance(v, (bool, np.bool_)) for v in item):
+                raise ValueError(f"spacing must be positive numeric values, got {item}.")
+            arr = np.asarray(item, dtype=np.float64)
+            if np.any(~np.isfinite(arr)) or np.any(arr <= 0):
+                raise ValueError(f"spacing must contain positive finite values, got {item}.")
+            voxel_volumes.append(float(np.prod(arr)))
+    return voxel_volumes
+
+
 def compute_absolute_volume_difference(
-    y_pred: torch.Tensor, y: torch.Tensor, include_background: bool = True, ignore_empty: bool = True
+    y_pred: torch.Tensor,
+    y: torch.Tensor,
+    include_background: bool = True,
+    ignore_empty: bool = True,
+    spacing: int | float | np.ndarray | Sequence[int | float | np.ndarray | Sequence[int | float]] | None = None,
 ) -> torch.Tensor:
     """
     Compute the Absolute Volume Difference (AVD) for a batch of segmentation predictions.
 
     AVD is defined per class as::
 
-        AVD_c = | sum_{spatial}(y_pred_c) - sum_{spatial}(y_c) |
+        AVD_c = | sum_{spatial}(y_pred_c) - sum_{spatial}(y_c) | * voxel_volume
 
-    where the sum counts the number of foreground voxels in each channel.
+    where ``voxel_volume`` is ``1`` when ``spacing=None`` (raw voxel/pixel counts) or the
+    product of the spatial voxel/pixel spacings when ``spacing`` is specified.
 
     Args:
         y_pred: binarized prediction tensor with shape BCHW[D].
@@ -150,12 +196,16 @@ def compute_absolute_volume_difference(
         ignore_empty: if ``True``, entries where the ground-truth channel contains no
             foreground voxels are set to ``NaN`` so they are excluded during reduction.
             Defaults to ``True``.
+        spacing: optional pixel/voxel spacing matching :py:func:`monai.metrics.utils.prepare_spacing`.
+            May be a single positive number (isotropic for all samples), a sequence of length
+            equal to the spatial dimensions, or a per-batch sequence of length ``batch_size``.
+            Defaults to ``None`` (raw voxel/pixel counts).
 
     Returns:
         AVD per batch item and per class, shape ``[batch_size, num_classes]``.
 
     Raises:
-        ValueError: when ``y_pred`` and ``y`` have different shapes.
+        ValueError: when ``y_pred`` and ``y`` have different shapes or ``spacing`` is invalid.
     """
     if y_pred.ndim < 3:
         raise ValueError(f"y_pred should have at least 3 dimensions (batch, channel, spatial), got {y_pred.ndim}.")
@@ -173,8 +223,16 @@ def compute_absolute_volume_difference(
 
     avd = torch.abs(vol_pred - vol_true)  # [B, C]
 
+    if spacing is not None:
+        voxel_volumes = _compute_voxel_volumes(spacing=spacing, batch_size=y_pred.shape[0], img_dim=y_pred.ndim - 2)
+        dtype = avd.dtype if avd.is_floating_point() else torch.float32
+        scale = torch.as_tensor(voxel_volumes, dtype=dtype, device=avd.device).unsqueeze(1)
+        avd = avd.to(dtype) * scale
+
     if ignore_empty:
         # mark cases with no ground-truth foreground as NaN
-        avd = torch.where(vol_true > 0, avd, torch.tensor(float("nan"), device=avd.device))
+        nan_dtype = avd.dtype if avd.is_floating_point() else torch.float32
+        nan_val = torch.tensor(float("nan"), dtype=nan_dtype, device=avd.device)
+        avd = torch.where(vol_true > 0, avd.to(nan_dtype), nan_val)
 
     return avd
