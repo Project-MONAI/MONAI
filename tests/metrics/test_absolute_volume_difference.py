@@ -139,10 +139,7 @@ class TestComputeAbsoluteVolumeDifference(unittest.TestCase):
         y_pred[:, 1, :3, :2, :2] = 1.0  # 12 voxels
         y_true[:, 1, :2, :2, :2] = 1.0  # 8 voxels
         res = compute_absolute_volume_difference(
-            y_pred=y_pred,
-            y=y_true,
-            include_background=False,
-            spacing=[[1.0, 1.0, 2.0], [0.5, 0.5, 1.0]],
+            y_pred=y_pred, y=y_true, include_background=False, spacing=[[1.0, 1.0, 2.0], [0.5, 0.5, 1.0]]
         )
         self.assertAlmostEqual(res[0, 0].item(), 4.0 * 2.0)
         self.assertAlmostEqual(res[1, 0].item(), 4.0 * 0.25)
@@ -151,19 +148,9 @@ class TestComputeAbsoluteVolumeDifference(unittest.TestCase):
         """Invalid length, non-positive, boolean, or non-finite spacing should raise ValueError."""
         y_pred = torch.zeros(1, 2, 4, 4, 4)
         y_true = torch.zeros(1, 2, 4, 4, 4)
-        for bad_spacing in (
-            (1.0, 2.0),
-            0.0,
-            -1.0,
-            True,
-            (1.0, -0.5, 1.0),
-            float("nan"),
-            float("inf"),
-        ):
+        for bad_spacing in ((1.0, 2.0), 0.0, -1.0, True, (1.0, -0.5, 1.0), float("nan"), float("inf")):
             with self.assertRaises(ValueError):
-                compute_absolute_volume_difference(
-                    y_pred=y_pred, y=y_true, ignore_empty=False, spacing=bad_spacing
-                )
+                compute_absolute_volume_difference(y_pred=y_pred, y=y_true, ignore_empty=False, spacing=bad_spacing)
 
     def test_spacing_with_ignore_empty(self):
         """Empty GT channels should stay NaN while non-empty channels are scaled by spacing."""
