@@ -239,6 +239,8 @@ def rescale_array(
     """
     Rescale the values of numpy array `arr` to be from `minv` to `maxv`.
     If either `minv` or `maxv` is None, it returns `(a - min_a) / (max_a - min_a)`.
+    If all the values of `arr` are equal, every element is set to `minv` (or `arr` is returned unchanged
+    when `minv` is None).
 
     Args:
         arr: input array to rescale.
@@ -253,7 +255,7 @@ def rescale_array(
     maxa = arr.max()
 
     if mina == maxa:
-        return arr * minv if minv is not None else arr
+        return arr * 0 + minv if minv is not None else arr
 
     norm = (arr - mina) / (maxa - mina)  # normalize the array first
     if (minv is None) or (maxv is None):
