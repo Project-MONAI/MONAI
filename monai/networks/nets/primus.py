@@ -30,7 +30,7 @@ from monai.networks.blocks.rope import spatial_rotary_embedding
 from monai.networks.layers.weight_init import trunc_normal_
 from monai.utils import ensure_tuple_rep, look_up_option
 
-__all__ = ["Primus", "create_primus", "convert_primus_state_dict"]
+__all__ = ["Primus", "create_primus"]
 
 _PRIMUS_VARIANTS: dict[str, dict[str, Any]] = {
     "S": {"embed_dim": 396, "num_layers": 12, "num_heads": 6},
@@ -66,7 +66,8 @@ class Primus(nn.Module):
         out_channels: number of output channels.
         img_size: spatial size of the input. The transformer's position embeddings are built for this size, so
             the network only accepts inputs of this size. Each entry must be divisible by the patch size
-            ``2 ** len(depth_per_level)``. To segment larger images, use
+            ``2 ** len(depth_per_level)``, and the default instance norm in ``stem_norm`` needs at least two patches
+            in total. To segment larger images, use
             :py:func:`monai.inferers.sliding_window_inference` with ``roi_size=img_size``.
         spatial_dims: number of spatial dimensions.
         embed_dim: token dimension.

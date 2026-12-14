@@ -25,7 +25,7 @@ from monai.networks.layers.factories import Conv, Pool
 from monai.networks.layers.layer_norm_nd import LayerNormNd
 from monai.networks.layers.utils import get_act_layer, get_norm_layer
 
-__all__ = ["ResidualBlockD", "PrimusPatchEmbed", "PrimusPatchDecode"]
+__all__ = ["PrimusPatchEmbed", "PrimusPatchDecode"]
 
 
 class ResidualBlockD(nn.Module):

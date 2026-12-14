@@ -23,7 +23,7 @@ import torch.nn.functional as F
 from monai.networks.blocks.rope import apply_rotary_embedding
 from monai.networks.layers import DropPath
 
-__all__ = ["EVAAttention", "SwiGLUMLP", "EVABlock"]
+__all__ = ["EVABlock"]
 
 
 class EVAAttention(nn.Module):
