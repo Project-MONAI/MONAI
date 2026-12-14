@@ -12,7 +12,6 @@
 from __future__ import annotations
 
 import json
-import os
 import unittest
 
 import torch
@@ -22,13 +21,12 @@ from monai.networks import eval_mode
 from monai.networks.nets import Primus, create_primus
 from monai.networks.nets.primus import convert_primus_state_dict
 from monai.utils import optional_import
-from tests.test_utils import dict_product
+from tests.test_utils import TESTING_DATA_PATH, dict_product
 
 dna_primus, has_dna = optional_import("dynamic_network_architectures.architectures.primus")
 
-TESTS_PATH = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # upstream PrimusV3 state dict layout for this config, see "source" in the json file
-UPSTREAM_STATE_DICT = os.path.join(TESTS_PATH, "testing_data", "primus_v3_state_dict.json")
+UPSTREAM_STATE_DICT = TESTING_DATA_PATH / "primus_v3_state_dict.json"
 UPSTREAM_CONFIG = {
     "in_channels": 1,
     "out_channels": 2,
@@ -60,7 +58,10 @@ TEST_CASE_PRIMUS = [
     )
 ]
 
-# outputs of upstream PrimusV3 for UPSTREAM_CONFIG with deterministic_weights and deterministic_input (float64)
+# Reference values recorded from the upstream PrimusV3 (dynamic-network-architectures), used by
+# test_matches_recorded_upstream_values. Upstream was built with UPSTREAM_CONFIG, given the weights of
+# deterministic_weights and the input in that test, and run in float64. Eight evenly spaced elements are kept of
+# the normalized transformer tokens (UPSTREAM_TOKENS) and of the network output (UPSTREAM_OUTPUT).
 UPSTREAM_TOKENS = [
     0.585765320134539,
     -0.4004680850654125,
@@ -137,13 +138,14 @@ class TestPrimus(unittest.TestCase):
         keep_indices = torch.tensor([[5, 0, 3], [7, 2, 6]])
         kept_tokens = torch.arange(2 * 3 * 48, dtype=torch.float32).reshape(2, 3, 48)
         full, kept = net._restore_patches(kept_tokens, keep_indices)
-        self.assertEqual(full.shape, (2, 8, 48))
-        for b in range(2):
-            for i, pos in enumerate(keep_indices[b].tolist()):
-                torch.testing.assert_close(full[b, pos], kept_tokens[b, i])
-            dropped = [p for p in range(8) if p not in keep_indices[b].tolist()]
-            self.assertTrue(torch.all(full[b, dropped] == -1.0))
-            self.assertEqual(kept[b].nonzero().flatten().tolist(), sorted(keep_indices[b].tolist()))
+        # kept tokens return to their original positions, all others hold the mask token
+        batch = torch.arange(2).unsqueeze(1)
+        expected_full = torch.full((2, 8, 48), -1.0)
+        expected_full[batch, keep_indices] = kept_tokens
+        torch.testing.assert_close(full, expected_full)
+        expected_kept = torch.zeros(2, 8, dtype=torch.bool)
+        expected_kept[batch, keep_indices] = True
+        torch.testing.assert_close(kept, expected_kept)
 
     def test_eval_deterministic(self):
         net = Primus(1, 2, 16, patch_drop_rate=0.5, dropout_rate=0.1, attention_dropout_rate=0.1, **SMALL)
@@ -182,17 +184,12 @@ class TestPrimus(unittest.TestCase):
             create_primus("XL", in_channels=1, out_channels=2, img_size=16)
 
     def test_ill_arg(self):
-        with self.assertRaises(ValueError):
-            Primus(1, 2, 20, **SMALL)  # not divisible by the patch size
-        with self.assertRaises(ValueError):
-            Primus(1, 2, 16, **{**SMALL, "num_heads": 5})
-        with self.assertRaises(ValueError):
-            Primus(1, 2, 16, **{**SMALL, "num_heads": 0})
-        with self.assertRaises(ValueError):
-            Primus(1, 2, 16, **{**SMALL, "num_heads": 3})  # rope needs head_dim 16 divisible by 2 * spatial_dims
-        with self.assertRaises(ValueError):
-            Primus(1, 2, 16, patch_drop_rate=1.0, **SMALL)
         bad_args = [
+            {"img_size": 20},  # not divisible by the patch size
+            {"num_heads": 5},
+            {"num_heads": 0},
+            {"num_heads": 3},  # rope needs head_dim 16 divisible by 2 * spatial_dims
+            {"patch_drop_rate": 1.0},
             {"spatial_dims": 4},
             {"spatial_dims": 1},
             {"depth_per_level": (), "channels_per_level": (4,)},
@@ -206,7 +203,7 @@ class TestPrimus(unittest.TestCase):
         ]
         for args in bad_args:
             with self.subTest(**args), self.assertRaises(ValueError):
-                Primus(1, 2, 16, **{**SMALL, **args})
+                Primus(1, 2, **{"img_size": 16, **SMALL, **args})
         net = Primus(1, 2, 16, **SMALL)
         with self.assertRaises(ValueError):
             net(torch.randn(1, 1, 32, 32, 32))
@@ -242,7 +239,18 @@ class TestPrimus(unittest.TestCase):
         net = Primus(**UPSTREAM_CONFIG)
         net.load_old_state_dict({k: torch.zeros(v) for k, v in shapes.items()})
 
-    def test_upstream_golden_values(self):
+    def test_rope_not_in_state_dict(self):
+        """The rotary embedding is derived from the configuration, so checkpoints must not contain it."""
+        net = Primus(1, 2, 16, **SMALL)
+        self.assertEqual(net.rope.shape, (8, 48))
+        self.assertNotIn("rope", net.state_dict())
+
+    def test_matches_recorded_upstream_values(self):
+        """
+        Check that the network computes the same function as the upstream PrimusV3, without needing it installed.
+        Weights and input are fixed, so any numerical change in the port shows up as a difference from the values
+        recorded from upstream.
+        """
         net = Primus(**UPSTREAM_CONFIG).double()
         net.load_state_dict(deterministic_weights(net.state_dict()))
         x = torch.sin(torch.arange(16**3, dtype=torch.float64) * 0.11).reshape(1, 1, 16, 16, 16)
