@@ -26,7 +26,7 @@ import torch.nn as nn
 
 from monai.networks.blocks.eva_block import EVABlock
 from monai.networks.blocks.primus_block import PrimusPatchDecode, PrimusPatchEmbed
-from monai.networks.blocks.rope import SpatialRotaryEmbedding
+from monai.networks.blocks.rope import spatial_rotary_embedding
 from monai.networks.layers.weight_init import trunc_normal_
 from monai.utils import ensure_tuple_rep, look_up_option
 
@@ -90,6 +90,12 @@ class Primus(nn.Module):
         stem_norm: feature normalization of the convolutional stem.
         stem_act: activation of the convolutional stem.
         decoder_act: activation of the decoder.
+
+    Raises:
+        ValueError: if ``spatial_dims`` is not 2 or 3, ``img_size`` is not divisible by the patch size, ``embed_dim``
+            is not divisible by ``num_heads``, ``embed_dim // num_heads`` is not divisible by ``2 * spatial_dims``
+            with ``use_rope=True``, ``channels_per_level`` does not match ``depth_per_level``, or a size, count or
+            rate is out of range.
 
     Example::
 
@@ -176,7 +182,9 @@ class Primus(nn.Module):
             if use_abs_pos_embed
             else None
         )
-        self.rope = SpatialRotaryEmbedding(embed_dim // num_heads, self.grid_size) if use_rope else None
+        self.rope: torch.Tensor | None
+        rope = spatial_rotary_embedding(embed_dim // num_heads, self.grid_size) if use_rope else None
+        self.register_buffer("rope", rope, persistent=False)
         self.blocks = nn.ModuleList(
             EVABlock(
                 embed_dim,
@@ -257,6 +265,9 @@ class Primus(nn.Module):
             The output of shape ``(B, out_channels, *img_size)``. With ``return_mask=True``, a tuple of the output
             and a boolean mask of shape ``(B, 1, *img_size)`` that is True on voxels whose token was kept, or
             ``None`` when no tokens were dropped (evaluation mode or ``patch_drop_rate=0``).
+
+        Raises:
+            ValueError: if the spatial size of ``x`` is not ``img_size``.
         """
         if tuple(x.shape[2:]) != self.img_size:
             raise ValueError(f"expected input spatial size {self.img_size}, got {tuple(x.shape[2:])}.")
@@ -268,7 +279,7 @@ class Primus(nn.Module):
         if self.pos_embed is not None:
             x = x + self.pos_embed
 
-        rope = self.rope() if self.rope is not None else None
+        rope = self.rope
         registers, patches = x[:, : self.num_register_tokens], x[:, self.num_register_tokens :]
         patches, keep_indices = self._drop_patches(patches)
         if keep_indices is not None:
@@ -333,6 +344,12 @@ def create_primus(variant: str, **kwargs) -> Primus:
         variant: one of ``"S"``, ``"B"``, ``"M"`` or ``"L"``.
         kwargs: other arguments of :py:class:`Primus`, e.g. ``in_channels``, ``out_channels`` and ``img_size``.
             They may also override the variant configuration (``embed_dim``, ``num_layers``, ``num_heads``).
+
+    Returns:
+        The randomly initialized network.
+
+    Raises:
+        ValueError: if ``variant`` is not one of the names above, or :py:class:`Primus` rejects the arguments.
     """
     if not isinstance(variant, str):
         raise ValueError(f"variant must be a string, one of {list(_PRIMUS_VARIANTS)}, got {variant!r}.")

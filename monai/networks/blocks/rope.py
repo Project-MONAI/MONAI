@@ -18,9 +18,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 import torch
-import torch.nn as nn
 
-__all__ = ["SpatialRotaryEmbedding", "apply_rotary_embedding"]
+__all__ = ["apply_rotary_embedding", "spatial_rotary_embedding"]
 
 
 def _rotate_interleaved(x: torch.Tensor) -> torch.Tensor:
@@ -36,20 +35,23 @@ def apply_rotary_embedding(x: torch.Tensor, embedding: torch.Tensor) -> torch.Te
         x: tensor of shape ``(..., seq_len, head_dim)``.
         embedding: concatenated ``[sin, cos]`` embedding of shape ``(seq_len, 2 * head_dim)``, or with
             additional leading dimensions broadcastable against ``x``, as returned by
-            :py:class:`SpatialRotaryEmbedding`.
+            :py:func:`spatial_rotary_embedding`.
+
+    Returns:
+        The rotated tensor, of the same shape as ``x``.
     """
     sin, cos = embedding.chunk(2, -1)
     return x * cos + _rotate_interleaved(x) * sin
 
 
-class SpatialRotaryEmbedding(nn.Module):
+def spatial_rotary_embedding(head_dim: int, feat_shape: Sequence[int], temperature: float = 10000.0) -> torch.Tensor:
     """
-    Axial rotary position embedding (RoPE) over an N-dimensional token grid, as used by EVA-02 style
+    Compute the axial rotary position embedding (RoPE) of an N-dimensional token grid, as used by EVA-02 style
     vision transformers.
 
     Each spatial axis gets ``head_dim // (2 * len(feat_shape))`` inverse-frequency bands; the per-axis
     angles are concatenated and interleaved so that consecutive channel pairs of a head are rotated together.
-    The embedding for the flattened grid (row-major, "ij" indexing) is cached as a non-persistent buffer.
+    The grid is flattened in row-major order ("ij" indexing).
 
     See `RoFormer: Enhanced Transformer with Rotary Position Embedding <https://arxiv.org/abs/2104.09864>`_ and
     `EVA-02: A Visual Representation for Neon Genesis <https://arxiv.org/abs/2303.11331>`_.
@@ -59,32 +61,23 @@ class SpatialRotaryEmbedding(nn.Module):
             ``2 * len(feat_shape)``.
         feat_shape: spatial shape of the token grid, e.g. ``(8, 8, 8)``.
         temperature: base of the inverse frequencies.
+
+    Returns:
+        The concatenated ``[sin, cos]`` embedding of shape ``(num_tokens, 2 * head_dim)``, to be passed to
+        :py:func:`apply_rotary_embedding`.
+
+    Raises:
+        ValueError: if ``feat_shape`` is empty, or ``head_dim`` is not divisible by ``2 * len(feat_shape)``.
     """
-
-    embedding: torch.Tensor
-
-    def __init__(self, head_dim: int, feat_shape: Sequence[int], temperature: float = 10000.0) -> None:
-        super().__init__()
-        spatial_dims = len(feat_shape)
-        if spatial_dims < 1:
-            raise ValueError("feat_shape must have at least one spatial dimension.")
-        if head_dim % (2 * spatial_dims) != 0:
-            raise ValueError(f"head_dim ({head_dim}) must be divisible by 2 * len(feat_shape) ({2 * spatial_dims}).")
-        self.head_dim = head_dim
-        self.feat_shape = tuple(int(s) for s in feat_shape)
-        self.temperature = temperature
-        self.register_buffer("embedding", self._build(), persistent=False)
-
-    def _build(self) -> torch.Tensor:
-        """Compute the ``[sin, cos]`` embedding of shape ``(num_tokens, 2 * head_dim)`` for ``feat_shape``."""
-        num_bands = self.head_dim // (2 * len(self.feat_shape))
-        bands = 1.0 / (self.temperature ** (torch.arange(num_bands, dtype=torch.float32) / num_bands))
-        coords = [torch.arange(s, dtype=torch.float32) for s in self.feat_shape]
-        grid = torch.stack(torch.meshgrid(coords, indexing="ij"), dim=-1)  # (*feat_shape, spatial_dims)
-        angles = (grid.unsqueeze(-1) * bands).reshape(-1, len(self.feat_shape) * num_bands)
-        angles = angles.repeat_interleave(2, -1)  # (num_tokens, head_dim)
-        return torch.cat([angles.sin(), angles.cos()], -1)
-
-    def forward(self) -> torch.Tensor:
-        """Return the cached ``[sin, cos]`` embedding of shape ``(num_tokens, 2 * head_dim)``."""
-        return self.embedding
+    spatial_dims = len(feat_shape)
+    if spatial_dims < 1:
+        raise ValueError("feat_shape must have at least one spatial dimension.")
+    if head_dim % (2 * spatial_dims) != 0:
+        raise ValueError(f"head_dim ({head_dim}) must be divisible by 2 * len(feat_shape) ({2 * spatial_dims}).")
+    num_bands = head_dim // (2 * spatial_dims)
+    bands = 1.0 / (temperature ** (torch.arange(num_bands, dtype=torch.float32) / num_bands))
+    coords = [torch.arange(s, dtype=torch.float32) for s in feat_shape]
+    grid = torch.stack(torch.meshgrid(coords, indexing="ij"), dim=-1)  # (*feat_shape, spatial_dims)
+    angles = (grid.unsqueeze(-1) * bands).reshape(-1, spatial_dims * num_bands)
+    angles = angles.repeat_interleave(2, -1)  # (num_tokens, head_dim)
+    return torch.cat([angles.sin(), angles.cos()], -1)

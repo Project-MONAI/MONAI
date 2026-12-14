@@ -40,7 +40,7 @@ from .mlp import MLPBlock
 from .patchembedding import PatchEmbed, PatchEmbeddingBlock
 from .primus_block import PrimusPatchDecode, PrimusPatchEmbed
 from .regunet_block import RegistrationDownSampleBlock, RegistrationExtractionBlock, RegistrationResidualConvBlock
-from .rope import SpatialRotaryEmbedding, apply_rotary_embedding
+from .rope import apply_rotary_embedding, spatial_rotary_embedding
 from .segresnet_block import ResBlock
 from .selfattention import SABlock
 from .spade_norm import SPADE

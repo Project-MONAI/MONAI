@@ -122,10 +122,9 @@ Blocks
 .. autoclass:: PrimusPatchDecode
     :members:
 
-`SpatialRotaryEmbedding`
-~~~~~~~~~~~~~~~~~~~~~~~~
-.. autoclass:: SpatialRotaryEmbedding
-    :members:
+`Rotary Position Embedding`
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+.. autofunction:: monai.networks.blocks.spatial_rotary_embedding
 
 .. autofunction:: monai.networks.blocks.apply_rotary_embedding
 

@@ -16,7 +16,7 @@ import unittest
 import torch
 from parameterized import parameterized
 
-from monai.networks.blocks.rope import SpatialRotaryEmbedding, apply_rotary_embedding
+from monai.networks.blocks.rope import apply_rotary_embedding, spatial_rotary_embedding
 
 TEST_CASES = [[66, (4, 4, 4)], [72, (2, 3, 5)], [64, (4, 8)], [16, (10,)]]
 
@@ -24,13 +24,13 @@ TEST_CASES = [[66, (4, 4, 4)], [72, (2, 3, 5)], [64, (4, 8)], [16, (10,)]]
 class TestSpatialRotaryEmbedding(unittest.TestCase):
     @parameterized.expand(TEST_CASES)
     def test_shape(self, head_dim, feat_shape):
-        emb = SpatialRotaryEmbedding(head_dim, feat_shape)()
+        emb = spatial_rotary_embedding(head_dim, feat_shape)
         num_tokens = int(torch.tensor(feat_shape).prod())
         self.assertEqual(emb.shape, (num_tokens, 2 * head_dim))
 
     @parameterized.expand(TEST_CASES)
     def test_rotation_preserves_norm(self, head_dim, feat_shape):
-        emb = SpatialRotaryEmbedding(head_dim, feat_shape)()
+        emb = spatial_rotary_embedding(head_dim, feat_shape)
         x = torch.randn(2, 3, emb.shape[0], head_dim)
         out = apply_rotary_embedding(x, emb)
         self.assertEqual(out.shape, x.shape)
@@ -38,8 +38,7 @@ class TestSpatialRotaryEmbedding(unittest.TestCase):
 
     def test_relative_position(self):
         # q.k after rotation depends only on the offset between the two positions
-        rope = SpatialRotaryEmbedding(8, (16,))
-        emb = rope()
+        emb = spatial_rotary_embedding(8, (16,))
         q, k = torch.randn(8), torch.randn(8)
 
         def score(i, j):
@@ -48,18 +47,15 @@ class TestSpatialRotaryEmbedding(unittest.TestCase):
         torch.testing.assert_close(score(2, 5), score(9, 12))
 
     def test_origin_is_identity(self):
-        emb = SpatialRotaryEmbedding(12, (3, 3, 3))()
+        emb = spatial_rotary_embedding(12, (3, 3, 3))
         x = torch.randn(12)
         torch.testing.assert_close(apply_rotary_embedding(x, emb[0]), x)
 
-    def test_not_persistent(self):
-        self.assertEqual(len(SpatialRotaryEmbedding(12, (3, 3, 3)).state_dict()), 0)
-
     def test_ill_arg(self):
         with self.assertRaises(ValueError):
-            SpatialRotaryEmbedding(64, (4, 4, 4))
+            spatial_rotary_embedding(64, (4, 4, 4))
         with self.assertRaises(ValueError):
-            SpatialRotaryEmbedding(64, ())
+            spatial_rotary_embedding(64, ())
 
 
 if __name__ == "__main__":
