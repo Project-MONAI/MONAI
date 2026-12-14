@@ -80,12 +80,15 @@ class FocalLoss(_Loss):
         """
         Args:
             include_background: if False, channel index 0 (background category) is excluded from the loss calculation.
-                If False, a scalar `alpha` is ignored when using softmax; a sequence `alpha` is still applied.
+                If False, a Python scalar `alpha` (float or int) is ignored when using softmax; a sequence `alpha`
+                is still applied. A 0-d tensor `alpha` is not ignored: it is treated as a scalar after the
+                background is removed, so the first remaining class is weighted by `1 - alpha`.
             to_onehot_y: whether to convert the label `y` into the one-hot format. Defaults to False.
             gamma: value of the exponent gamma in the definition of the Focal loss. Defaults to 2.
             alpha: class balancing factor. Defaults to None (no balancing).
 
-                - scalar: the alpha of the alpha-balanced Focal loss, which should be in [0, 1].
+                - scalar (Python number or 0-d tensor): the alpha of the alpha-balanced Focal loss,
+                  which should be in [0, 1].
                   With sigmoid, positive targets are weighted by `alpha` and negative targets by `1 - alpha`.
                   With softmax, the background class (channel 0) is weighted by `1 - alpha` and the
                   other classes by `alpha`.
