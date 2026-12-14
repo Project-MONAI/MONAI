@@ -17,7 +17,7 @@ import torch
 from parameterized import parameterized
 
 from monai.networks import eval_mode
-from monai.networks.blocks.primus_block import LayerNormNd, PrimusPatchDecode, PrimusPatchEmbed, ResidualBlockD
+from monai.networks.blocks.primus_block import PrimusPatchDecode, PrimusPatchEmbed, ResidualBlockD
 
 TEST_CASES_EMBED = [
     [3, (1, 1, 1), (8, 8, 16, 32), True, (2, 1, 16, 16, 16), (2, 24, 2, 2, 2)],
@@ -50,11 +50,6 @@ class TestPrimusBlocks(unittest.TestCase):
         block = ResidualBlockD(3, 4, 8, stride=2)
         self.assertEqual(block(torch.randn(1, 4, 8, 8, 8)).shape, (1, 8, 4, 4, 4))
         self.assertEqual(len(ResidualBlockD(3, 8, 8).skip), 0)
-
-    def test_layer_norm_nd(self):
-        x = torch.randn(2, 6, 3, 4, 5)
-        expected = torch.nn.functional.layer_norm(x.movedim(1, -1), (6,), eps=1e-6).movedim(-1, 1)
-        torch.testing.assert_close(LayerNormNd(6)(x), expected)
 
     def test_non_divisible_input(self):
         with self.assertRaises(ValueError):

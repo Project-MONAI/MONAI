@@ -22,32 +22,10 @@ import torch
 import torch.nn as nn
 
 from monai.networks.layers.factories import Conv, Pool
+from monai.networks.layers.layer_norm_nd import LayerNormNd
 from monai.networks.layers.utils import get_act_layer, get_norm_layer
 
-__all__ = ["LayerNormNd", "ResidualBlockD", "PrimusPatchEmbed", "PrimusPatchDecode"]
-
-
-class LayerNormNd(nn.Module):
-    """
-    LayerNorm over the channel dimension of a channel-first tensor of shape ``(B, C, *spatial)``.
-
-    Args:
-        num_channels: number of channels ``C``.
-        eps: value added to the variance for numerical stability.
-    """
-
-    def __init__(self, num_channels: int, eps: float = 1e-6) -> None:
-        super().__init__()
-        self.weight = nn.Parameter(torch.ones(num_channels))
-        self.bias = nn.Parameter(torch.zeros(num_channels))
-        self.eps = eps
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        u = x.mean(1, keepdim=True)
-        s = (x - u).pow(2).mean(1, keepdim=True)
-        x = (x - u) / torch.sqrt(s + self.eps)
-        shape = (1, -1) + (1,) * (x.ndim - 2)
-        return self.weight.view(shape) * x + self.bias.view(shape)
+__all__ = ["ResidualBlockD", "PrimusPatchEmbed", "PrimusPatchDecode"]
 
 
 class ResidualBlockD(nn.Module):
@@ -218,7 +196,7 @@ class PrimusPatchDecode(nn.Module):
         stages: list[nn.Module] = [
             nn.Sequential(
                 convt_type(channels[s], channels[s + 1], kernel_size=strides[s], stride=strides[s]),
-                LayerNormNd(channels[s + 1]),
+                LayerNormNd(channels[s + 1], spatial_dims=spatial_dims),
                 get_act_layer(act),
             )
             for s in range(num_stages - 1)
