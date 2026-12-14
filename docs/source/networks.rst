@@ -109,6 +109,25 @@ Blocks
 .. autoclass:: ResBlock
     :members:
 
+`EVABlock`
+~~~~~~~~~~
+.. autoclass:: EVABlock
+    :members:
+
+`Primus Blocks`
+~~~~~~~~~~~~~~~
+.. autoclass:: PrimusPatchEmbed
+    :members:
+
+.. autoclass:: PrimusPatchDecode
+    :members:
+
+`Rotary Position Embedding`
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+.. autofunction:: monai.networks.blocks.spatial_rotary_embedding
+
+.. autofunction:: monai.networks.blocks.apply_rotary_embedding
+
 `SABlock Block`
 ~~~~~~~~~~~~~~~
 .. autoclass:: SABlock
@@ -863,6 +882,13 @@ Nets
 ~~~~~~~~~~~~
 .. autoclass:: MedNeXt
    :members:
+
+`Primus`
+~~~~~~~~
+.. autoclass:: Primus
+   :members:
+
+.. autofunction:: create_primus
 
 Utilities
 ---------

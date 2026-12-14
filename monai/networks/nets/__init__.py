@@ -98,6 +98,7 @@ from .navit import NaViT
 from .netadapter import NetAdapter
 from .patchgan_discriminator import MultiScalePatchDiscriminator, PatchDiscriminator
 from .perceptual import LPIPS, LPIPSFeatures, NetLinLayer, ScalingLayer
+from .primus import Primus, create_primus
 from .quicknat import Quicknat
 from .regressor import Regressor
 from .regunet import GlobalNet, LocalNet, RegUNet
