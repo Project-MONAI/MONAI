@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import unittest
 
+import numpy as np
 import torch
 
 from monai.metrics import AbsoluteVolumeDifferenceMetric, compute_absolute_volume_difference
@@ -145,12 +146,65 @@ class TestComputeAbsoluteVolumeDifference(unittest.TestCase):
         self.assertAlmostEqual(res[1, 0].item(), 4.0 * 0.25)
 
     def test_spacing_invalid_raises(self):
-        """Invalid length, non-positive, boolean, or non-finite spacing should raise ValueError."""
+        """Invalid length, empty, non-positive, boolean, or non-finite spacing should raise ValueError."""
         y_pred = torch.zeros(1, 2, 4, 4, 4)
         y_true = torch.zeros(1, 2, 4, 4, 4)
-        for bad_spacing in ((1.0, 2.0), 0.0, -1.0, True, (1.0, -0.5, 1.0), float("nan"), float("inf")):
+        for bad_spacing in (
+            (),
+            [],
+            [()],
+            np.array([]),
+            np.array([True, True, True]),
+            (1.0, 2.0),
+            0.0,
+            -1.0,
+            True,
+            (1.0, -0.5, 1.0),
+            float("nan"),
+            float("inf"),
+        ):
             with self.assertRaises(ValueError):
                 compute_absolute_volume_difference(y_pred=y_pred, y=y_true, ignore_empty=False, spacing=bad_spacing)
+
+    def test_spacing_numpy_float32(self):
+        """NumPy float32 scalar, 1D, and 2D spacing arrays should scale AVD cleanly."""
+        y_pred = torch.zeros(2, 2, 4, 4, 4)
+        y_true = torch.zeros(2, 2, 4, 4, 4)
+        y_pred[:, 1, :3, :2, :2] = 1.0  # 12 voxels
+        y_true[:, 1, :2, :2, :2] = 1.0  # 8 voxels -> diff = 4 voxels
+
+        res_scalar = compute_absolute_volume_difference(
+            y_pred=y_pred, y=y_true, include_background=False, spacing=np.float32(2.0)
+        )
+        self.assertAlmostEqual(res_scalar[0, 0].item(), 4.0 * 8.0)
+        self.assertAlmostEqual(res_scalar[1, 0].item(), 4.0 * 8.0)
+
+        res_1d = compute_absolute_volume_difference(
+            y_pred=y_pred, y=y_true, include_background=False, spacing=np.array([1.0, 1.0, 2.0], dtype=np.float32)
+        )
+        self.assertAlmostEqual(res_1d[0, 0].item(), 4.0 * 2.0)
+        self.assertAlmostEqual(res_1d[1, 0].item(), 4.0 * 2.0)
+
+        res_2d = compute_absolute_volume_difference(
+            y_pred=y_pred,
+            y=y_true,
+            include_background=False,
+            spacing=np.array([[1.0, 1.0, 2.0], [0.5, 0.5, 1.0]], dtype=np.float32),
+        )
+        self.assertAlmostEqual(res_2d[0, 0].item(), 4.0 * 2.0)
+        self.assertAlmostEqual(res_2d[1, 0].item(), 4.0 * 0.25)
+
+    def test_spacing_float16_small_voxel_volume(self):
+        """float16 masks should not underflow small physical voxel volumes to zero before scaling."""
+        y_pred = torch.zeros(1, 2, 10, 10, 10, dtype=torch.float16)
+        y_true = torch.zeros(1, 2, 10, 10, 10, dtype=torch.float16)
+        y_pred[0, 1] = 1.0  # 1000 voxels
+        res = compute_absolute_volume_difference(
+            y_pred=y_pred, y=y_true, include_background=False, ignore_empty=False, spacing=0.001
+        )
+        self.assertEqual(res.dtype, torch.float16)
+        self.assertGreater(res[0, 0].item(), 0.0)
+        self.assertAlmostEqual(res[0, 0].item(), 1e-6, delta=1e-7)
 
     def test_spacing_with_ignore_empty(self):
         """Empty GT channels should stay NaN while non-empty channels are scaled by spacing."""
@@ -158,12 +212,12 @@ class TestComputeAbsoluteVolumeDifference(unittest.TestCase):
         y_true = torch.zeros(1, 3, 4, 4, 4)
         y_pred[0, 1, :2, :2, :2] = 1.0  # 8 voxels; channel 1 GT empty
         y_pred[0, 2, :3, :2, :2] = 1.0  # 12 voxels
-        y_true[0, 2, :2, :2, :2] = 1.0  # 8 voxels
+        y_true[0, 2, :2, :2, :2] = 1.0  # 8 voxels -> diff = 4 voxels
         res = compute_absolute_volume_difference(
-            y_pred=y_pred, y=y_true, include_background=False, ignore_empty=True, spacing=(0.5, 1.0, 2.0)
+            y_pred=y_pred, y=y_true, include_background=False, ignore_empty=True, spacing=(0.5, 1.0, 4.0)
         )
         self.assertTrue(torch.isnan(res[0, 0]))
-        self.assertAlmostEqual(res[0, 1].item(), 4.0)
+        self.assertAlmostEqual(res[0, 1].item(), 8.0)
 
 
 class TestAbsoluteVolumeDifferenceMetric(unittest.TestCase):
@@ -227,10 +281,52 @@ class TestAbsoluteVolumeDifferenceMetric(unittest.TestCase):
         y_pred[:, 1, :3, :2, :2] = 1.0  # 12 voxels
         y_true[:, 1, :2, :2, :2] = 1.0  # 8 voxels -> diff = 4 voxels
         metric = AbsoluteVolumeDifferenceMetric(include_background=False, reduction="mean", ignore_empty=False)
-        metric(y_pred, y_true, spacing=(0.5, 1.0, 2.0))
+        metric(y_pred, y_true, spacing=2.0)
         agg = metric.aggregate()
-        self.assertAlmostEqual(agg.item(), 4.0)
+        self.assertAlmostEqual(agg.item(), 32.0)
         metric.reset()
+
+    def test_metric_list_inputs_per_sample_spacing(self):
+        """List inputs with differing spatial shapes should receive per-sample spacing rows."""
+        p0, y0 = torch.zeros(2, 4, 4, 4), torch.zeros(2, 4, 4, 4)
+        p1, y1 = torch.zeros(2, 6, 4, 4), torch.zeros(2, 6, 4, 4)
+        p0[1, :3, :2, :2] = 1.0  # 12 voxels
+        y0[1, :2, :2, :2] = 1.0  # 8 voxels -> diff = 4 voxels
+        p1[1, :4, :2, :2] = 1.0  # 16 voxels
+        y1[1, :2, :2, :2] = 1.0  # 8 voxels -> diff = 8 voxels
+
+        metric = AbsoluteVolumeDifferenceMetric(include_background=False, reduction="mean", ignore_empty=False)
+        per_item = metric([p0, p1], [y0, y1], spacing=[[1.0, 1.0, 2.0], [0.5, 0.5, 1.0]])
+        self.assertAlmostEqual(per_item[0, 0].item(), 4.0 * 2.0)
+        self.assertAlmostEqual(per_item[1, 0].item(), 8.0 * 0.25)
+        self.assertAlmostEqual(metric.aggregate().item(), (8.0 + 2.0) / 2.0)
+        metric.reset()
+
+    def test_metric_list_inputs_scalar_and_shared_spacing(self):
+        """List inputs should also work with scalar and shared 1D spatial spacing."""
+        p0, y0 = torch.zeros(2, 4, 4, 4), torch.zeros(2, 4, 4, 4)
+        p1, y1 = torch.zeros(2, 6, 4, 4), torch.zeros(2, 6, 4, 4)
+        p0[1, :3, :2, :2] = 1.0
+        y0[1, :2, :2, :2] = 1.0  # diff = 4 voxels
+        p1[1, :3, :2, :2] = 1.0
+        y1[1, :2, :2, :2] = 1.0  # diff = 4 voxels
+
+        metric = AbsoluteVolumeDifferenceMetric(include_background=False, reduction="mean", ignore_empty=False)
+        metric([p0, p1], [y0, y1], spacing=2.0)
+        self.assertAlmostEqual(metric.aggregate().item(), 32.0)
+        metric.reset()
+
+        metric([p0, p1], [y0, y1], spacing=(0.5, 1.0, 4.0))
+        self.assertAlmostEqual(metric.aggregate().item(), 8.0)
+        metric.reset()
+
+    def test_metric_list_inputs_mismatched_spacing_raises(self):
+        """Per-sample spacing whose outer length disagrees with list length should raise ValueError."""
+        p0, y0 = torch.zeros(2, 4, 4, 4), torch.zeros(2, 4, 4, 4)
+        p1, y1 = torch.zeros(2, 4, 4, 4), torch.zeros(2, 4, 4, 4)
+        metric = AbsoluteVolumeDifferenceMetric(include_background=False, ignore_empty=False)
+        with self.assertRaises(ValueError):
+            metric([p0, p1], [y0, y1], spacing=[[1.0, 1.0, 2.0]])
 
 
 if __name__ == "__main__":
