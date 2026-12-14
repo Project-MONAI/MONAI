@@ -157,6 +157,18 @@ class TestComputeAveragePrecision(unittest.TestCase):
         metric.reset()
         np.testing.assert_allclose(expected_value, result, rtol=1e-5)
 
+    @parameterized.expand([(torch.uint8,), (torch.int8,), (torch.float16,)])
+    def test_label_dtype(self, dtype):
+        """Check tied scores and weighted averaging with low-precision label dtypes."""
+        y = torch.tensor([0] + [1] * 256, dtype=dtype)
+        y_pred = torch.tensor([1.0] + [0.0] * 256)
+        np.testing.assert_allclose(compute_average_precision(y_pred, y), 256 / 257, rtol=1e-6)
+
+        y = torch.tensor([[1, 0]] * 3072 + [[0, 1]] * 1536, dtype=dtype)
+        y_pred = torch.zeros((4608, 2))
+        y_pred[:3072, 0] = 1
+        np.testing.assert_allclose(compute_average_precision(y_pred, y, average="weighted"), 7 / 9, rtol=1e-6)
+
 
 if __name__ == "__main__":
     unittest.main()
