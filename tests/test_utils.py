@@ -71,6 +71,10 @@ warnings.filterwarnings("ignore", message="Accessing.*__warningregistry__")
 
 MODULE_PATH = Path(__file__).resolve().parents[1]
 
+TESTS_PATH = MODULE_PATH / "tests"
+
+TESTING_DATA_PATH = TESTS_PATH / "testing_data"
+
 DOWNLOAD_EXCEPTS: tuple[type, ...] = (ContentTooShortError, HTTPError, ConnectionError)
 if has_req:
     DOWNLOAD_EXCEPTS += (http_error,)
@@ -94,7 +98,7 @@ DOWNLOAD_FAIL_MSGS = (
 def testing_data_config(*keys):
     """get _test_data_config[keys0][keys1]...[keysN]"""
     if not _test_data_config:
-        with open(f"{MODULE_PATH}/tests/testing_data/data_config.json") as c:
+        with open(f"{TESTING_DATA_PATH}/data_config.json") as c:
             _config = json.load(c)
             for k, v in _config.items():
                 _test_data_config[k] = v
@@ -331,6 +335,7 @@ def is_main_test_process():
     return ps.name.startswith("Main")
 
 
+@functools.cache
 def has_cupy():
     """
     Returns True if the user has installed a version of cupy.
@@ -352,9 +357,6 @@ def has_cupy():
         return flag
     except Exception:
         return False
-
-
-HAS_CUPY = has_cupy()
 
 
 def make_nifti_image(

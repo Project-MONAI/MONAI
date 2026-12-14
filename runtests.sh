@@ -21,7 +21,7 @@ green=""
 red=""
 noColor=""
 
-if [[ -t 1 ]] # stdout is a terminal
+if [[ -t 1 ]] && tput setaf 1 > /dev/null 2>&1 # stdout is a terminal that supports colors
 then
     separator=$'--------------------------------------------------------------------------------\n'
     blue="$(tput bold; tput setaf 4)"
@@ -458,17 +458,15 @@ print_version
 
 if [ $doCopyRight = true ]
 then
-    # check copyright headers
-    copyright_bad=0
-    copyright_all=0
-    while read -r fname; do
-        copyright_all=$((copyright_all + 1))
-        if ! grep "http://www.apache.org/licenses/LICENSE-2.0" "$fname" > /dev/null; then
-            print_error_msg "Missing the license header in file: $fname"
-            copyright_bad=$((copyright_bad + 1))
-        fi
-    done <<< "$(find "$(pwd)/monai" "$(pwd)/tests" -type f \
+    # check copyright headers, listing the files without one in a single grep rather than one grep per file
+    copyright_files="$(find "$(pwd)/monai" "$(pwd)/tests" -type f \
         ! -wholename "*_version.py" -and -name "*.py" -or -name "*.cpp" -or -name "*.cu" -or -name "*.h")"
+    copyright_all=$(wc -l <<< "$copyright_files")
+    copyright_bad=0
+    while read -r fname; do
+        print_error_msg "Missing the license header in file: $fname"
+        copyright_bad=$((copyright_bad + 1))
+    done < <(tr '\n' '\0' <<< "$copyright_files" | xargs -0 grep -L "http://www.apache.org/licenses/LICENSE-2.0")
     if [[ ${copyright_bad} -eq 0 ]];
     then
         echo "${green}Source code copyright headers checked ($copyright_all).${noColor}"
@@ -736,7 +734,6 @@ fi
 # fi
 
 # unit tests
-# TODO: temp skip test_perceptual_loss, revert after #8652 merged
 # TODO: temp skip test_auto3dseg_ensemble, revert after #8737 resolved
 if [ $doUnitTests = true ]
 then
@@ -746,7 +743,7 @@ then
     if (("$testTimeout" > 0)); then
         timeoutArg="--timeout $testTimeout"
     fi
-    ${cmdPrefix}${cmd} ./tests/runner.py -p "^(?!test_integration|test_perceptual_loss|test_auto3dseg_ensemble).*(?<!_dist)$" $timeoutArg  # excluding integration/dist/perceptual_loss tests
+    ${cmdPrefix}${cmd} ./tests/runner.py -p "^(?!test_integration|test_auto3dseg_ensemble).*(?<!_dist)$" $timeoutArg
 fi
 
 # distributed test only
