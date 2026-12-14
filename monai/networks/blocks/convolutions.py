@@ -322,7 +322,9 @@ class ResidualUnit(nn.Module):
                 rpadding = 0
 
             conv_type = Conv[Conv.CONV, self.spatial_dims]
-            self.residual = conv_type(in_channels, out_channels, rkernel_size, strides, rpadding, bias=bias)
+            self.residual = conv_type(
+                in_channels, out_channels, rkernel_size, strides, rpadding, dilation=dilation, bias=bias
+            )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         res: torch.Tensor = self.residual(x)  # create the additive residual from x

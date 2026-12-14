@@ -183,12 +183,22 @@ class TestResidualUnit2D(TorchImageTestCase2D):
             ({"padding": (1, 0), "kernel_size": (3, 1)}, (1, 4, 16, 16)),
             ({"padding": 2, "dilation": 2}, (1, 4, 16, 16)),
             ({"padding": 0, "strides": 2, "subunits": 1}, (1, 4, 7, 7)),
+            ({"padding": 0, "strides": 3, "subunits": 1, "dilation": 2}, (1, 4, 4, 4)),
+            ({"strides": 2, "dilation": 2}, (1, 4, 8, 8)),
         ]
     )
     def test_valid_padding(self, params, expected_shape):
         """Explicit padding, including 0, is used as given when the sizes match."""
         out = ResidualUnit(2, 1, 4, **params)(torch.rand(1, 1, 16, 16))
         self.assertEqual(out.shape, expected_shape)
+
+    def test_padding0_values(self):
+        """With weights and input of 1, the 3x3 convolution and residual each give 9 without any zero padding."""
+        unit = ResidualUnit(2, 1, 1, strides=2, subunits=1, padding=0, bias=False, act=None, norm=None)
+        for p in unit.parameters():
+            torch.nn.init.ones_(p)
+        out = unit(torch.ones(1, 1, 16, 16))
+        torch.testing.assert_close(out, torch.full((1, 1, 7, 7), 18.0))
 
 
 if __name__ == "__main__":
