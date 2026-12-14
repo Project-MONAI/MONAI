@@ -20,7 +20,7 @@ from parameterized import parameterized
 from monai.transforms import CastToType
 from monai.utils import optional_import
 from monai.utils.type_conversion import get_equivalent_dtype
-from tests.test_utils import HAS_CUPY, TEST_NDARRAYS
+from tests.test_utils import TEST_NDARRAYS, has_cupy
 
 cp, _ = optional_import("cupy")
 
@@ -46,7 +46,7 @@ class TestCastToType(unittest.TestCase):
         self.assertEqual(result.dtype, get_equivalent_dtype(expected_type, type(result)))
 
     @parameterized.expand(TESTS_CUPY)
-    @unittest.skipUnless(HAS_CUPY, "Requires CuPy")
+    @unittest.skipUnless(has_cupy(), "Requires CuPy")
     def test_type_cupy(self, out_dtype, input_data, expected_type):
         input_data = cp.asarray(input_data)
 

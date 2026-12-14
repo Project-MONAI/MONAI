@@ -19,7 +19,7 @@ from parameterized import parameterized
 
 from monai.transforms import CastToTyped
 from monai.utils import optional_import
-from tests.test_utils import HAS_CUPY
+from tests.test_utils import has_cupy
 
 cp, _ = optional_import("cupy")
 
@@ -60,7 +60,7 @@ class TestCastToTyped(unittest.TestCase):
             self.assertEqual(v.dtype, expected_type[k])
 
     @parameterized.expand(TESTS_CUPY)
-    @unittest.skipUnless(HAS_CUPY, "Requires CuPy")
+    @unittest.skipUnless(has_cupy(), "Requires CuPy")
     def test_type_cupy(self, input_param, input_data, expected_type):
         input_data = {k: cp.asarray(v) for k, v in input_data.items()}
 
