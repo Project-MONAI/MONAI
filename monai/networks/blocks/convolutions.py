@@ -237,7 +237,12 @@ class ResidualUnit(nn.Module):
         last_conv_only: for the last subunit, whether to use the convolutional layer only.
             Defaults to False.
         padding: controls the amount of implicit zero-paddings on both sides for padding number of points
-            for each dimension. Defaults to None.
+            for each dimension. Defaults to None, which keeps the spatial size (divided by ``strides``).
+            An explicit value, including 0, is used as given and must keep the output of the convolutions the same
+            size as the residual.
+
+    Raises:
+        ValueError: if ``padding`` is given and would make the convolutions and the residual differ in spatial size.
 
     See also:
 
@@ -269,12 +274,18 @@ class ResidualUnit(nn.Module):
         self.out_channels = out_channels
         self.conv = nn.Sequential()
         self.residual = nn.Identity()
-        same_pad = padding is None
+        subunits = max(1, subunits)
         if padding is None:
             padding = same_padding(kernel_size, dilation)
+        elif np.prod(strides) == 1 or subunits > 1:
+            # only a single strided convolution is matched by the residual for any padding, the others must keep the size
+            if np.any(2 * np.asarray(padding) != np.asarray(dilation) * (np.asarray(kernel_size) - 1)):
+                raise ValueError(
+                    f"padding={padding} changes the output size for kernel_size={kernel_size} and dilation={dilation}, "
+                    "so it cannot be added to the residual. Use padding=None to keep the size."
+                )
         schannels = in_channels
         sstrides = strides
-        subunits = max(1, subunits)
 
         for su in range(subunits):
             conv_only = last_conv_only and su == (subunits - 1)
@@ -302,33 +313,16 @@ class ResidualUnit(nn.Module):
             sstrides = 1
 
         # apply convolution to input to change number of output channels and size to match that coming from self.conv
-        if np.prod(strides) != 1 or in_channels != out_channels or not same_pad:
+        if np.prod(strides) != 1 or in_channels != out_channels:
+            rkernel_size = kernel_size
+            rpadding = padding
+
+            if np.prod(strides) == 1:  # if only adapting number of channels a 1x1 kernel is used with no padding
+                rkernel_size = 1
+                rpadding = 0
+
             conv_type = Conv[Conv.CONV, self.spatial_dims]
-            if not same_pad and subunits > 1:
-                # mirror the subunit chain so the residual shrinks exactly like the main path
-                residual = nn.Sequential()
-                schannels = in_channels
-                sstrides = strides
-                for su in range(subunits):
-                    residual.add_module(
-                        f"unit{su:d}",
-                        conv_type(
-                            schannels, out_channels, kernel_size, sstrides, padding, bias=bias, dilation=dilation
-                        ),
-                    )
-                    schannels = out_channels
-                    sstrides = 1
-                self.residual = residual
-            else:
-                rkernel_size = kernel_size
-                rpadding = padding
-
-                # if only adapting number of channels a 1x1 kernel is used with no padding
-                if np.prod(strides) == 1 and same_pad:
-                    rkernel_size = 1
-                    rpadding = 0
-
-                self.residual = conv_type(in_channels, out_channels, rkernel_size, strides, rpadding, bias=bias)
+            self.residual = conv_type(in_channels, out_channels, rkernel_size, strides, rpadding, bias=bias)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         res: torch.Tensor = self.residual(x)  # create the additive residual from x

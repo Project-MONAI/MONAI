@@ -14,6 +14,7 @@ from __future__ import annotations
 import unittest
 
 import torch
+from parameterized import parameterized
 
 from monai.networks.blocks import Convolution, ResidualUnit
 from tests.test_utils import TorchImageTestCase2D, TorchImageTestCase3D
@@ -159,22 +160,34 @@ class TestResidualUnit2D(TorchImageTestCase2D):
         expected_shape = (1, self.output_channels, self.im_shape[0], self.im_shape[1])
         self.assertEqual(out.shape, expected_shape)
 
-    def test_padding0(self):
-        conv = ResidualUnit(2, 1, self.output_channels, kernel_size=3, subunits=1, padding=0)
-        out = conv(self.imt)
-        expected_shape = (1, self.output_channels, self.im_shape[0] - 2, self.im_shape[1] - 2)
-        self.assertEqual(out.shape, expected_shape)
+    @parameterized.expand(
+        [
+            ({"padding": 0},),
+            ({"padding": (0, 0)},),
+            ({"padding": 0, "subunits": 1},),
+            ({"padding": 2},),
+            ({"padding": 0, "strides": 2},),
+            ({"padding": (1, 0), "kernel_size": (3, 3)},),
+            ({"padding": 1, "dilation": 2},),
+        ]
+    )
+    def test_invalid_padding(self, params):
+        """Padding which makes the convolutions change the size cannot be added to the residual."""
+        with self.assertRaises(ValueError):
+            ResidualUnit(2, 1, self.output_channels, **params)
 
-    def test_padding0_identity_residual(self):
-        conv = ResidualUnit(2, 2, 2, kernel_size=3, subunits=1, padding=0)
-        out = conv(torch.rand(1, 2, 8, 8))
-        expected_shape = (1, 2, 6, 6)
-        self.assertEqual(out.shape, expected_shape)
-
-    def test_padding0_default_subunits(self):
-        conv = ResidualUnit(2, 2, 2, kernel_size=3, padding=0)
-        out = conv(torch.rand(1, 2, 8, 8))
-        expected_shape = (1, 2, 4, 4)
+    @parameterized.expand(
+        [
+            ({"padding": 1}, (1, 4, 16, 16)),
+            ({"padding": 0, "kernel_size": 1}, (1, 4, 16, 16)),
+            ({"padding": (1, 0), "kernel_size": (3, 1)}, (1, 4, 16, 16)),
+            ({"padding": 2, "dilation": 2}, (1, 4, 16, 16)),
+            ({"padding": 0, "strides": 2, "subunits": 1}, (1, 4, 7, 7)),
+        ]
+    )
+    def test_valid_padding(self, params, expected_shape):
+        """Explicit padding, including 0, is used as given when the sizes match."""
+        out = ResidualUnit(2, 1, 4, **params)(torch.rand(1, 1, 16, 16))
         self.assertEqual(out.shape, expected_shape)
 
 
