@@ -11,7 +11,7 @@
 
 """
 This program prints the MONAI dependencies for the optional names given on the command line. The printed values can
-be piped to a requirements file to work with pip. All required dependencies are always printed, those for builing are
+be piped to a requirements file to work with pip. All required dependencies are always printed, those for building are
 included in "build-system" is given as an argument, and all optional requirements are included if "*" is given. This
 assumes the pyproject.toml file is in the current working directory.
 """

@@ -211,7 +211,7 @@ def compute_dice(
 ) -> torch.Tensor:
     """
     Computes Dice score metric for a batch of predictions. This performs the same computation as
-    :py:class:`monai.metrics.DiceMetric`, which is preferrable to use over this function. For input formats, see the
+    :py:class:`monai.metrics.DiceMetric`, which is preferable to use over this function. For input formats, see the
     documentation for that class .
 
     Args:

@@ -907,7 +907,7 @@ def run_cmd(cmd_list: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
     """
     Run a command by using ``subprocess.run`` with capture_output=True and stderr=subprocess.STDOUT
     so that the raise exception will have that information. The argument `capture_output` can be set explicitly
-    if desired, but will be overriden with the debug status from the variable.
+    if desired, but will be overridden with the debug status from the variable.
 
     Args:
         cmd_list: a list of strings describing the command to run.
@@ -938,7 +938,7 @@ def run_cmd(cmd_list: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
 
 def is_sqrt(num: Sequence[int] | int) -> bool:
     """
-    Determine if the input is a square number or a squence of square numbers.
+    Determine if the input is a square number or a sequence of square numbers.
     """
     num = ensure_tuple(num)
     sqrt_num = [int(math.sqrt(_num)) for _num in num]

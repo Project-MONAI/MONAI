@@ -1777,7 +1777,7 @@ class DiffusionModelUNet(nn.Module):
             for residual in res_samples:
                 down_block_res_samples.append(residual)
 
-        # Additional residual conections for Controlnets
+        # Additional residual connections for Controlnets
         if down_block_additional_residuals is not None:
             new_down_block_res_samples: list[torch.Tensor] = []
             for down_block_res_sample, down_block_additional_residual in zip(
@@ -1791,7 +1791,7 @@ class DiffusionModelUNet(nn.Module):
         # 5. mid
         h = self.middle_block(hidden_states=h, temb=emb, context=context)
 
-        # Additional residual conections for Controlnets
+        # Additional residual connections for Controlnets
         if mid_block_additional_residual is not None:
             h = h + mid_block_additional_residual
 

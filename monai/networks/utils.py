@@ -1333,7 +1333,7 @@ def wrap_module(base_t: type[nn.Module], dest_t: type[nn.Module]) -> Callable[[n
 def simple_replace(base_t: type[nn.Module], dest_t: type[nn.Module]) -> Callable[[nn.Module], nn.Module | None]:
     """
     Generic function generator to replace base_t module with dest_t.
-    base_t and dest_t should have same atrributes. No weights are copied.
+    base_t and dest_t should have same attributes. No weights are copied.
     Args:
         base_t : module type to replace
         dest_t : destination module type

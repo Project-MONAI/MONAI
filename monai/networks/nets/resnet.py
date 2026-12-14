@@ -527,7 +527,7 @@ def _resnet(
                         "and feed_forward to False in order to use MedicalNet pretrained weights"
                     )
             else:
-                raise NotImplementedError("MedicalNet pretrained weights are only avalaible for 3D models")
+                raise NotImplementedError("MedicalNet pretrained weights are only available for 3D models")
         model_state_dict = {key.replace("module.", ""): value for key, value in model_state_dict.items()}
         model.load_state_dict(model_state_dict, strict=True)
     return model

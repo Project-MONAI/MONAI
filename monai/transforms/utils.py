@@ -1452,7 +1452,7 @@ def convert_points_to_disc(
     Args:
         image_size: The output size of the converted mask. It should be a 3D tuple.
         point: [B, N, 3], 3D point coordinates.
-        point_label: [B, N], 0 or 2 means negative points, 1 or 3 means postive points.
+        point_label: [B, N], 0 or 2 means negative points, 1 or 3 means positive points.
         radius: disc ball radius size.
         disc: If true, use regular disc, other use gaussian.
     """

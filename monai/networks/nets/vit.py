@@ -64,7 +64,7 @@ class ViT(nn.Module):
             num_classes (int, optional): number of classes if classification is used. Defaults to 2.
             dropout_rate (float, optional): fraction of the input units to drop. Defaults to 0.0.
             spatial_dims (int, optional): number of spatial dimensions. Defaults to 3.
-            post_activation (str, optional): add a final acivation function to the classification head
+            post_activation (str, optional): add a final activation function to the classification head
                 when `classification` is True. Default to "Tanh" for `nn.Tanh()`.
                 Set to other values to remove this function.
             qkv_bias (bool, optional): apply bias to the qkv linear layer in self attention block. Defaults to False.

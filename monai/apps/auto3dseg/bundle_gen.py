@@ -305,7 +305,7 @@ class BundleAlgo(Algo):
     def pre_check_skip_algo(self, skip_bundlegen: bool = False, skip_info: str = "") -> tuple[bool, str]:
         """
         Analyse the data analysis report and check if the algorithm needs to be skipped.
-        This function is overriden within algo.
+        This function is overridden within algo.
         Args:
             skip_bundlegen: skip generating bundles for this algo if true.
             skip_info: info to print when skipped.

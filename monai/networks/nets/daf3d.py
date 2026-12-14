@@ -473,7 +473,7 @@ class DAF3D(nn.Module):
     the outputs of the attention module (four Attentive Features) and the final prediction.
     They are individually compared to the ground truth, the final loss consists of a weighted sum of all
     individual losses (see DAF3D tutorial for details).
-    There is an additional possiblity to return all supervised signals as well as the Attentive Maps in validation
+    There is an additional possibility to return all supervised signals as well as the Attentive Maps in validation
     mode to visualize inner functionality of the network.
 
     Args:

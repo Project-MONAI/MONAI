@@ -131,7 +131,7 @@ class SPADEEncoder(nn.Module):
     Args:
         spatial_dims: number of spatial dimensions
         in_channels: number of input channels
-        z_dim: latent space dimension of the VAE containing the image sytle information
+        z_dim: latent space dimension of the VAE containing the image style information
         channels: number of output after each downsampling block
         input_shape: spatial input shape of the tensor, necessary to do the reshaping after the linear layers
         of the autoencoder (HxWx[D])
@@ -223,7 +223,7 @@ class SPADEDecoder(nn.Module):
         label_nc: number of semantic channels used for the SPADE normalisation blocks
         input_shape: spatial input shape of the tensor, necessary to do the reshaping after the linear layers
         channels: number of output after each downsampling block
-        z_dim: latent space dimension of the VAE containing the image sytle information (None if encoder is not used)
+        z_dim: latent space dimension of the VAE containing the image style information (None if encoder is not used)
         is_vae: whether the decoder is going to be coupled to an autoencoder or not (true: yes, false: no)
         spade_intermediate_channels: number of channels in the intermediate layers of the SPADE normalisation blocks
         norm: base normalisation type
@@ -347,7 +347,7 @@ class SPADENet(nn.Module):
         label_nc: number of semantic channels used for the SPADE normalisation blocks
         input_shape:  spatial input shape of the tensor, necessary to do the reshaping after the linear layers
         channels: number of output after each downsampling block
-        z_dim: latent space dimension of the VAE containing the image sytle information (None if encoder is not used)
+        z_dim: latent space dimension of the VAE containing the image style information (None if encoder is not used)
         is_vae: whether the decoder is going to be coupled to an autoencoder (true) or not (false)
         spade_intermediate_channels: number of channels in the intermediate layers of the SPADE normalisation blocks
         norm: base normalisation type

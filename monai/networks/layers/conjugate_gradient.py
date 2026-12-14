@@ -41,7 +41,7 @@ def _zdot_single(x: torch.Tensor) -> torch.Tensor:
 
 class ConjugateGradient(nn.Module):
     """
-    Congugate Gradient (CG) solver for linear systems Ax = y.
+    Conjugate Gradient (CG) solver for linear systems Ax = y.
 
     For linear_op that is positive definite and self-adjoint, CG is
     guaranteed to converge CG is often used to solve linear systems of the form
