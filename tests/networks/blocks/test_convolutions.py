@@ -13,6 +13,9 @@ from __future__ import annotations
 
 import unittest
 
+import torch
+from parameterized import parameterized
+
 from monai.networks.blocks import Convolution, ResidualUnit
 from tests.test_utils import TorchImageTestCase2D, TorchImageTestCase3D
 
@@ -65,6 +68,12 @@ class TestConvolution2D(TorchImageTestCase2D):
         conv = Convolution(2, self.input_channels, self.output_channels, strides=2, is_transposed=True)
         out = conv(self.imt)
         expected_shape = (1, self.output_channels, self.im_shape[0] * 2, self.im_shape[1] * 2)
+        self.assertEqual(out.shape, expected_shape)
+
+    def test_padding0(self):
+        conv = Convolution(2, self.input_channels, self.output_channels, kernel_size=3, padding=0)
+        out = conv(self.imt)
+        expected_shape = (1, self.output_channels, self.im_shape[0] - 2, self.im_shape[1] - 2)
         self.assertEqual(out.shape, expected_shape)
 
 
@@ -150,6 +159,46 @@ class TestResidualUnit2D(TorchImageTestCase2D):
         out = conv(self.imt)
         expected_shape = (1, self.output_channels, self.im_shape[0], self.im_shape[1])
         self.assertEqual(out.shape, expected_shape)
+
+    @parameterized.expand(
+        [
+            ({"padding": 0},),
+            ({"padding": (0, 0)},),
+            ({"padding": 0, "subunits": 1},),
+            ({"padding": 2},),
+            ({"padding": 0, "strides": 2},),
+            ({"padding": (1, 0), "kernel_size": (3, 3)},),
+            ({"padding": 1, "dilation": 2},),
+        ]
+    )
+    def test_invalid_padding(self, params):
+        """Padding which makes the convolutions change the size cannot be added to the residual."""
+        with self.assertRaises(ValueError):
+            ResidualUnit(2, 1, self.output_channels, **params)
+
+    @parameterized.expand(
+        [
+            ({"padding": 1}, (1, 4, 16, 16)),
+            ({"padding": 0, "kernel_size": 1}, (1, 4, 16, 16)),
+            ({"padding": (1, 0), "kernel_size": (3, 1)}, (1, 4, 16, 16)),
+            ({"padding": 2, "dilation": 2}, (1, 4, 16, 16)),
+            ({"padding": 0, "strides": 2, "subunits": 1}, (1, 4, 7, 7)),
+            ({"padding": 0, "strides": 3, "subunits": 1, "dilation": 2}, (1, 4, 4, 4)),
+            ({"strides": 2, "dilation": 2}, (1, 4, 8, 8)),
+        ]
+    )
+    def test_valid_padding(self, params, expected_shape):
+        """Explicit padding, including 0, is used as given when the sizes match."""
+        out = ResidualUnit(2, 1, 4, **params)(torch.rand(1, 1, 16, 16))
+        self.assertEqual(out.shape, expected_shape)
+
+    def test_padding0_values(self):
+        """With weights and input of 1, the 3x3 convolution and residual each give 9 without any zero padding."""
+        unit = ResidualUnit(2, 1, 1, strides=2, subunits=1, padding=0, bias=False, act=None, norm=None)
+        for p in unit.parameters():
+            torch.nn.init.ones_(p)
+        out = unit(torch.ones(1, 1, 16, 16))
+        torch.testing.assert_close(out, torch.full((1, 1, 7, 7), 18.0))
 
 
 if __name__ == "__main__":

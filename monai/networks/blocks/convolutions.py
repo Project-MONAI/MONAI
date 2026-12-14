@@ -237,7 +237,12 @@ class ResidualUnit(nn.Module):
         last_conv_only: for the last subunit, whether to use the convolutional layer only.
             Defaults to False.
         padding: controls the amount of implicit zero-paddings on both sides for padding number of points
-            for each dimension. Defaults to None.
+            for each dimension. Defaults to None, which keeps the spatial size (divided by ``strides``).
+            An explicit value, including 0, is used as given and must keep the output of the convolutions the same
+            size as the residual.
+
+    Raises:
+        ValueError: if ``padding`` is given and would make the convolutions and the residual differ in spatial size.
 
     See also:
 
@@ -269,11 +274,18 @@ class ResidualUnit(nn.Module):
         self.out_channels = out_channels
         self.conv = nn.Sequential()
         self.residual = nn.Identity()
-        if not padding:
+        subunits = max(1, subunits)
+        if padding is None:
             padding = same_padding(kernel_size, dilation)
+        elif np.prod(strides) == 1 or subunits > 1:
+            # only a single strided convolution is matched by the residual for any padding, the others must keep the size
+            if np.any(2 * np.asarray(padding) != np.asarray(dilation) * (np.asarray(kernel_size) - 1)):
+                raise ValueError(
+                    f"padding={padding} changes the output size for kernel_size={kernel_size} and dilation={dilation}, "
+                    "so it cannot be added to the residual. Use padding=None to keep the size."
+                )
         schannels = in_channels
         sstrides = strides
-        subunits = max(1, subunits)
 
         for su in range(subunits):
             conv_only = last_conv_only and su == (subunits - 1)
@@ -310,7 +322,9 @@ class ResidualUnit(nn.Module):
                 rpadding = 0
 
             conv_type = Conv[Conv.CONV, self.spatial_dims]
-            self.residual = conv_type(in_channels, out_channels, rkernel_size, strides, rpadding, bias=bias)
+            self.residual = conv_type(
+                in_channels, out_channels, rkernel_size, strides, rpadding, dilation=dilation, bias=bias
+            )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         res: torch.Tensor = self.residual(x)  # create the additive residual from x
