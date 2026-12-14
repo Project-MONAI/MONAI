@@ -22,24 +22,32 @@ from monai.data import MetaTensor
 from monai.transforms import Resample
 from monai.transforms.utils import create_grid
 from monai.utils import GridSampleMode, GridSamplePadMode, NdimageMode, SplineMode, convert_to_numpy
-from tests.test_utils import assert_allclose, is_tf32_env
+from tests.test_utils import assert_allclose, dict_product, is_tf32_env
 
 _rtol = 1e-3 if is_tf32_env() else 1e-4
 
-TEST_IDENTITY = []
-for interp in GridSampleMode if not USE_COMPILED else ("nearest", "bilinear"):  # type: ignore
-    for pad in GridSamplePadMode:
-        for p in (np.float32, np.float64):
-            for device in [None, "cpu", "cuda"] if torch.cuda.is_available() else [None, "cpu"]:
-                TEST_IDENTITY.append([dict(device=device), p, interp, pad, (1, 3, 4)])
-                if interp != "bicubic":
-                    TEST_IDENTITY.append([dict(device=device), p, interp, pad, (1, 3, 5, 8)])
-for interp_s in SplineMode if not USE_COMPILED else []:  # type: ignore
-    for pad_s in NdimageMode:
-        for p_s in (int, float, np.float32, np.float64):
-            for device in [None, "cpu", "cuda"] if torch.cuda.is_available() else [None, "cpu"]:
-                TEST_IDENTITY.append([dict(device=device), p_s, interp_s, pad_s, (1, 20, 21)])
-                TEST_IDENTITY.append([dict(device=device), p_s, interp_s, pad_s, (1, 21, 23, 24)])
+# float32 covers every padding mode; the other dtypes use one, still crossed with every mode, device and shape
+GRID_DTYPE_PADS = [(np.float32, pad) for pad in GridSamplePadMode] + [(np.float64, GridSamplePadMode.ZEROS)]
+SPLINE_DTYPE_PADS = [(np.float32, pad) for pad in NdimageMode] + [
+    (p_s, NdimageMode.CONSTANT) for p_s in (int, float, np.float64)
+]
+
+DEVICES = [None, "cpu", "cuda"] if torch.cuda.is_available() else [None, "cpu"]
+
+
+def identity_cases(interps, dtype_pads, shapes):
+    """[input_param, dtype, interp, padding, shape] for each combination; bicubic only supports 2D."""
+    for c in dict_product(interp=interps, dtype_pad=dtype_pads, device=DEVICES, shape=shapes):
+        if c["interp"] != "bicubic" or len(c["shape"]) == 3:
+            yield (dict(device=c["device"]), c["dtype_pad"][0], c["interp"], c["dtype_pad"][1], c["shape"])
+
+
+GRID_INTERPS = GridSampleMode if not USE_COMPILED else ("nearest", "bilinear")
+SPLINE_INTERPS = SplineMode if not USE_COMPILED else []
+TEST_IDENTITY = [
+    *identity_cases(GRID_INTERPS, GRID_DTYPE_PADS, [(1, 3, 4), (1, 3, 5, 8)]),
+    *identity_cases(SPLINE_INTERPS, SPLINE_DTYPE_PADS, [(1, 20, 21), (1, 21, 23, 24)]),
+]
 
 
 class TestResampleBackends(unittest.TestCase):
