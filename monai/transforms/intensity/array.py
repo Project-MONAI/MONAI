@@ -217,8 +217,10 @@ class RandRicianNoise(RandomizableTransform):
         if self.channel_wise:
             _mean = ensure_tuple_rep(self.mean, len(img))
             _std = ensure_tuple_rep(self.std, len(img))
+            out = img.clone()  # copy, `img` may share memory with the input
             for i, d in enumerate(img):
-                img[i] = self._add_noise(d, mean=_mean[i], std=_std[i] * d.std() if self.relative else _std[i])
+                out[i] = self._add_noise(d, mean=_mean[i], std=_std[i] * d.std() if self.relative else _std[i])
+            img = out
         else:
             if not isinstance(self.mean, (int, float)):
                 raise RuntimeError(f"If channel_wise is False, mean must be a float or int, got {type(self.mean)}.")
@@ -361,11 +363,14 @@ class StdShiftIntensity(Transform):
         else:
             std = np.std
 
-        slices = (img != 0) if self.nonzero else ()
-        if not self.nonzero or (isinstance(slices, (np.ndarray, torch.Tensor)) and slices.any()):
-            offset = self.factor * std(img[slices])
-            img[slices] = img[slices] + offset
-        return img
+        if not self.nonzero:
+            return img + self.factor * std(img)
+        # copy, `img` may share memory with the input
+        out = img.clone() if isinstance(img, torch.Tensor) else img.copy()
+        slices = img != 0
+        if slices.any():
+            out[slices] = img[slices] + self.factor * std(img[slices])
+        return out
 
     def __call__(self, img: NdarrayOrTensor) -> NdarrayOrTensor:
         """
@@ -373,11 +378,11 @@ class StdShiftIntensity(Transform):
         """
         img = convert_to_tensor(img, track_meta=get_track_meta(), dtype=self.dtype)
         if self.channel_wise:
+            out = img.clone()  # copy, `img` may share memory with the input
             for i, d in enumerate(img):
-                img[i] = self._stdshift(d)  # type: ignore
-        else:
-            img = self._stdshift(img)
-        return img
+                out[i] = self._stdshift(d)  # type: ignore
+            return out
+        return self._stdshift(img)
 
 
 class RandStdShiftIntensity(RandomizableTransform):
@@ -893,7 +898,7 @@ class NormalizeIntensity(InvertibleTransform):
 
     def _normalize(self, img: NdarrayOrTensor, sub=None, div=None):
         """
-        Normalize ``img`` in place where possible and report what was done, for :meth:`inverse`.
+        Normalize ``img`` without modifying it and report what was done, for :meth:`inverse`.
 
         Args:
             img: image (or single channel when ``channel_wise=True``) to normalize.
@@ -912,7 +917,9 @@ class NormalizeIntensity(InvertibleTransform):
             slices = img != 0
             masked_img = img[slices]
             if not slices.any():
-                # nothing was normalized: store identity stats (keeps meta collate-safe) and no indices
+                # nothing was normalized: store identity stats (keeps meta collate-safe) and no indices,
+                # copy so the transform is not recorded on the input's applied_operations
+                img = img.clone() if isinstance(img, torch.Tensor) else img.copy()
                 return img, 0.0, 1.0, nonzero(ravel(slices))
         else:
             slices = None
@@ -932,10 +939,13 @@ class NormalizeIntensity(InvertibleTransform):
             _div, *_ = convert_to_dst_type(_div, img)
             if slices is not None:
                 _div = _div[slices]
-            _div[_div == 0.0] = 1.0
+            # out of place, `_div` may share memory with the input divisor; `where` keeps the dtype of `_div`
+            _div = where(_div != 0.0, _div, 1.0)
 
         zeroed_idx = None
         if slices is not None:
+            # copy, `img` may share memory with the input
+            img = img.clone() if isinstance(img, torch.Tensor) else img.copy()
             img[slices] = (masked_img - _sub) / _div
             # voxels that were non-zero but now equal zero (value == subtrahend) are indistinguishable
             # from the untouched zero voxels in the output, so record them for inverse().
@@ -963,11 +973,14 @@ class NormalizeIntensity(InvertibleTransform):
             if self.divisor is not None and len(self.divisor) != img_len:
                 raise ValueError(f"img has {img_len} channels, but divisor has {len(self.divisor)} components.")
 
-            if not img_t.dtype.is_floating_point:
+            if img_t.dtype.is_floating_point:
+                out_t = img_t.clone()  # copy, `img_t` may share memory with the input
+            else:
                 img_t, *_ = convert_data_type(img_t, dtype=torch.float32)
+                out_t = img_t
 
             for i, d in enumerate(img_t):
-                img_t[i], _sub, _div, _idx = self._normalize(  # type: ignore
+                out_t[i], _sub, _div, _idx = self._normalize(  # type: ignore
                     d,
                     sub=self.subtrahend[i] if self.subtrahend is not None else None,
                     div=self.divisor[i] if self.divisor is not None else None,
@@ -975,6 +988,7 @@ class NormalizeIntensity(InvertibleTransform):
                 subs.append(_sub)
                 divs.append(_div)
                 zeroed.append(_idx)
+            img_t = out_t
         else:
             img_t, _sub, _div, _idx = self._normalize(img_t, self.subtrahend, self.divisor)  # type: ignore
             subs.append(_sub)
@@ -2514,6 +2528,7 @@ class RandCoarseTransform(RandomizableTransform):
     def _transform_holes(self, img: np.ndarray) -> np.ndarray:
         """
         Transform the randomly selected `self.hole_coords` in input images.
+        `img` may share memory with the input of the transform, so it should not be modified in place.
 
         """
         raise NotImplementedError(f"Subclass {self.__class__.__name__} must implement this method.")
@@ -2591,12 +2606,12 @@ class RandCoarseDropout(RandCoarseTransform):
         fill_value = (img.min(), img.max()) if self.fill_value is None else self.fill_value
 
         if self.dropout_holes:
+            ret = img.copy()  # copy, `img` may share memory with the input
             for h in self.hole_coords:
                 if isinstance(fill_value, (tuple, list)):
-                    img[h] = self.R.uniform(fill_value[0], fill_value[1], size=img[h].shape)
+                    ret[h] = self.R.uniform(fill_value[0], fill_value[1], size=ret[h].shape)
                 else:
-                    img[h] = fill_value
-            ret = img
+                    ret[h] = fill_value
         else:
             if isinstance(fill_value, (tuple, list)):
                 ret = self.R.uniform(fill_value[0], fill_value[1], size=img.shape).astype(img.dtype, copy=False)
@@ -2638,6 +2653,7 @@ class RandCoarseShuffle(RandCoarseTransform):
         Please note that we usually only use `self.R` in `randomize()` method, here is a special case.
 
         """
+        img = img.copy()  # copy, `img` may share memory with the input
         for h in self.hole_coords:
             # shuffle every channel separately
             for i, c in enumerate(img[h]):

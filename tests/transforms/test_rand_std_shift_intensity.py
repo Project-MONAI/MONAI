@@ -38,6 +38,15 @@ class TestRandStdShiftIntensity(NumpyImageTestCase2D):
             self.assertEqual(result.dtype, _imt.dtype)
         assert_allclose(result, expected, atol=0, rtol=1e-5, type_test="tensor")
 
+    @parameterized.expand([[p] for p in TEST_NDARRAYS])
+    def test_input_unchanged(self, p):
+        """The input image is not modified, so repeated calls with a fixed factor give the same result."""
+        image = p(self.imt.astype(np.float32))
+        shifter = RandStdShiftIntensity(factors=(1.0, 1.0), prob=1.0)
+        result = shifter(image)
+        assert_allclose(image, self.imt, type_test=False)
+        assert_allclose(result, shifter(image), type_test=False)
+
 
 if __name__ == "__main__":
     unittest.main()
