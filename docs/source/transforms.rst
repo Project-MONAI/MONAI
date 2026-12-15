@@ -845,6 +845,16 @@ Spatial
     :members:
     :special-members: __call__
 
+`AffineRegistration`
+"""""""""""""""""
+.. autoclass:: AffineRegistration
+    :members:
+    :special-members: __call__
+
+.. autoclass:: AffineRegistrationd
+    :members:
+    :special-members: __call__
+
 `Resample`
 """"""""""
 .. autoclass:: Resample
