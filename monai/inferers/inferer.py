@@ -802,25 +802,19 @@ class SliceInferer(SlidingWindowInferer):
         condition = kwargs.get("condition", None)
         if condition is not None and condition.shape != inputs.shape:
             raise ValueError(f"`condition` must match shape of `inputs` ({inputs.shape}), but got {condition.shape}")
+        if self.with_coord and condition is not None:
+            raise ValueError("SliceInferer does not support `with_coord=True` together with a `condition`.")
 
-        # check if there is a conditioning signal
-        if condition is not None:
-            return super().__call__(
-                inputs=inputs,
-                network=lambda x, *args, **kwargs: self.network_wrapper(network, x, *args, **kwargs),
-                condition=condition,
-            )
-        else:
-            return super().__call__(
-                inputs=inputs, network=lambda x, *args, **kwargs: self.network_wrapper(network, x, *args, **kwargs)
-            )
+        # `sliding_window_inference` windows `condition` alongside `inputs` and passes it back via kwargs,
+        # while the remaining args and kwargs are forwarded to ``network`` unchanged.
+        return super().__call__(inputs, lambda x, *a, **kw: self.network_wrapper(network, x, *a, **kw), *args, **kwargs)
 
     def network_wrapper(
         self,
         network: Callable[..., torch.Tensor | Sequence[torch.Tensor] | dict[Any, torch.Tensor]],
         x: torch.Tensor,
-        condition: torch.Tensor | None = None,
         *args: Any,
+        condition: torch.Tensor | None = None,
         **kwargs: Any,
     ) -> torch.Tensor | tuple[torch.Tensor, ...] | dict[Any, torch.Tensor]:
         """
