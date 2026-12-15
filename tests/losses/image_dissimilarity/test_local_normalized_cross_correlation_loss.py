@@ -179,6 +179,61 @@ class TestLocalNormalizedCrossCorrelationLoss(unittest.TestCase):
             LocalNormalizedCrossCorrelationLoss(reduction="unknown")(pred, target)
         with self.assertRaisesRegex(ValueError, ""):
             LocalNormalizedCrossCorrelationLoss(reduction=None)(pred, target)
+        with self.assertRaisesRegex(ValueError, "smooth_dr"):
+            LocalNormalizedCrossCorrelationLoss(smooth_dr=0.0)
+        with self.assertRaisesRegex(ValueError, "smooth_dr"):
+            LocalNormalizedCrossCorrelationLoss(smooth_dr=-1e-5)
+        with self.assertRaisesRegex(ValueError, "smooth_dr"):
+            LocalNormalizedCrossCorrelationLoss(smooth_dr=float("nan"))
+        with self.assertRaisesRegex(ValueError, "smooth_dr"):
+            LocalNormalizedCrossCorrelationLoss(smooth_dr=float("inf"))
+
+    def test_low_variance_background_bounds_and_gradients(self):
+        # gh-9178: float32 cancellation in low-variance CT-like backgrounds must not
+        # push local squared NCC above 1 (loss below -1) or produce non-finite/exploding gradients.
+        torch.manual_seed(0)
+        bg = torch.full((1, 1, 24, 24, 24), -1000.0, dtype=torch.float32, device=device)
+        target = bg + 1e-3 * torch.randn_like(bg)
+        pred_base = bg + 1e-3 * torch.randn_like(bg)
+        # Add a shifted structured foreground occupying ~8% of the volume
+        fg = torch.linspace(0.0, 500.0, 10**3, dtype=torch.float32, device=device).reshape(1, 1, 10, 10, 10)
+        target[:, :, 7:17, 7:17, 7:17] = fg
+        pred_base[:, :, 8:18, 7:17, 7:17] = fg
+
+        for smooth_dr in (1e-5, 1e-6):
+            with self.subTest(smooth_dr=smooth_dr):
+                pred = pred_base.clone().requires_grad_(True)
+                loss_none = LocalNormalizedCrossCorrelationLoss(
+                    spatial_dims=3, kernel_size=9, reduction="none", smooth_dr=smooth_dr
+                )(pred, target)
+                self.assertTrue(torch.isfinite(loss_none).all())
+                self.assertGreaterEqual(loss_none.min().item(), -1.0)
+                self.assertLessEqual(loss_none.max().item(), 0.0)
+
+                loss_mean = loss_none.mean()
+                loss_mean.backward()
+                self.assertIsNotNone(pred.grad)
+                self.assertTrue(torch.isfinite(pred.grad).all())
+
+                pred64 = pred_base.double().requires_grad_(True)
+                loss64 = LocalNormalizedCrossCorrelationLoss(
+                    spatial_dims=3, kernel_size=9, reduction="mean", smooth_dr=smooth_dr
+                )(pred64, target.double())
+                loss64.backward()
+                # Gradients should remain on the same order of magnitude as float64 rather than exploding ~100x
+                self.assertLess(pred.grad.abs().max().item(), 10.0 * pred64.grad.abs().max().item())
+
+        # Interior windows of pure constant non-zero inputs (away from zero-padded borders)
+        # should yield exact zero loss and zero gradient without NaN/Inf.
+        const_pred = torch.full((1, 1, 16, 16), -1000.0, dtype=torch.float32, device=device, requires_grad=True)
+        const_target = torch.full((1, 1, 16, 16), -1000.0, dtype=torch.float32, device=device)
+        const_loss = LocalNormalizedCrossCorrelationLoss(spatial_dims=2, kernel_size=9, reduction="none")(
+            const_pred, const_target
+        )
+        interior = const_loss[:, :, 4:-4, 4:-4]
+        self.assertTrue(torch.equal(interior, torch.zeros_like(interior)))
+        interior.mean().backward()
+        self.assertTrue(torch.equal(const_pred.grad, torch.zeros_like(const_pred)))
 
 
 #     def test_script(self):

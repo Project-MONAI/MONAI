@@ -74,7 +74,9 @@ class LocalNormalizedCrossCorrelationLoss(_Loss):
             - ``"mean"``: the sum of the output will be divided by the number of elements in the output.
             - ``"sum"``: the output will be summed.
         smooth_nr: a small constant added to the numerator to avoid nan.
-        smooth_dr: a small constant added to the denominator to avoid nan.
+        smooth_dr: a positive constant used both as a minimum local variance threshold
+            (windows with raw variance ``<= smooth_dr`` contribute zero) and as a denominator
+            floor to avoid division by zero.
 
     Returns:
         torch.Tensor: The computed loss value. The output range is approximately [-1, 0], where:
@@ -120,6 +122,8 @@ class LocalNormalizedCrossCorrelationLoss(_Loss):
 
         self.smooth_nr = float(smooth_nr)
         self.smooth_dr = float(smooth_dr)
+        if not math.isfinite(self.smooth_dr) or self.smooth_dr <= 0.0:
+            raise ValueError(f"smooth_dr must be a finite positive number, got {self.smooth_dr}")
 
     def get_kernel_vol(self) -> torch.Tensor:
         assert self.kernel is not None
@@ -167,13 +171,14 @@ class LocalNormalizedCrossCorrelationLoss(_Loss):
         #     = sum[t*p] - sum[t] * mean[p] = cross
         # the following is actually squared ncc
         cross = tp_sum - p_avg * t_sum
-        t_var = torch.max(
-            t2_sum - t_avg * t_sum, torch.as_tensor(self.smooth_dr, dtype=t2_sum.dtype, device=t2_sum.device)
+        t_var_raw = t2_sum - t_avg * t_sum
+        p_var_raw = p2_sum - p_avg * p_sum
+        valid = (t_var_raw > self.smooth_dr) & (p_var_raw > self.smooth_dr)
+        t_var = torch.clamp(t_var_raw, min=self.smooth_dr)
+        p_var = torch.clamp(p_var_raw, min=self.smooth_dr)
+        ncc: torch.Tensor = torch.where(
+            valid, torch.clamp((cross * cross + self.smooth_nr) / (t_var * p_var), max=1.0), torch.zeros_like(cross)
         )
-        p_var = torch.max(
-            p2_sum - p_avg * p_sum, torch.as_tensor(self.smooth_dr, dtype=p2_sum.dtype, device=p2_sum.device)
-        )
-        ncc: torch.Tensor = (cross * cross + self.smooth_nr) / (t_var * p_var)
 
         if self.reduction == LossReduction.SUM.value:
             return torch.sum(ncc).neg()  # sum over the batch, channel and spatial ndims
