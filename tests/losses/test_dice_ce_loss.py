@@ -109,7 +109,8 @@ class TestDiceCELoss(unittest.TestCase):
             loss.forward(torch.ones((1, 3, 4, 4)), torch.ones((1, 2, 4, 4)))
 
     def test_weight_label_smoothing(self):
-        input = torch.tensor([[[[1.0, 0.5], [0.0, -0.5]], [[0.0, -0.5], [1.0, 0.5]]]])
+        """Verify weighted, smoothed cross-entropy composition and lambda scaling."""
+        input = torch.tensor([[[[2.0, 0.5], [0.0, -0.5]], [[0.0, -0.5], [1.0, 0.5]]]])
         target = torch.tensor([[[[0, 0], [1, 1]]]])
         weight = torch.tensor([1.0, 25.0])
         loss = DiceCELoss(
