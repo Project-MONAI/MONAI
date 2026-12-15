@@ -92,6 +92,13 @@ class TestFBetaScore(unittest.TestCase):
         metric(y_pred=y, y=y)
         assert_allclose(metric.aggregate()[0], torch.Tensor([1.0]), atol=1e-7, rtol=1e-7)
 
+    def test_counts_tolerate_floating_point_error(self):
+        """Values off by float rounding (e.g. 1 + 1e-7) must still count as positives and negatives."""
+        y = torch.tensor([[[1.0, 1.0, 0.0, 0.0]]])
+        y_pred = torch.tensor([[[1.0 + 1e-7, 1.0, 1e-9, 0.0]]])
+        result = get_f_beta_score(y_pred, y)
+        assert_allclose(result, torch.tensor([[[2.0, 0.0, 2.0, 0.0]]]), type_test=False)
+
 
 if __name__ == "__main__":
     unittest.main()

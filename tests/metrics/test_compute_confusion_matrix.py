@@ -514,6 +514,13 @@ class TestConfusionMatrix(unittest.TestCase):
             assert_allclose(result, expected, type_test=False)
             self.assertTrue(bool((result[..., 0] > 0).all()))  # true positives are counted
 
+    def test_counts_tolerate_floating_point_error(self):
+        """Values off by float rounding (e.g. 1 + 1e-7) must still count as positives and negatives."""
+        y = torch.tensor([[[1.0, 1.0, 0.0, 0.0]]])
+        y_pred = torch.tensor([[[1.0 + 1e-7, 1.0, 1e-9, 0.0]]])
+        result = get_confusion_matrix(y_pred, y, include_background=True)
+        assert_allclose(result, torch.tensor([[[2.0, 0.0, 2.0, 0.0]]]), type_test=False)
+
 
 if __name__ == "__main__":
     unittest.main()

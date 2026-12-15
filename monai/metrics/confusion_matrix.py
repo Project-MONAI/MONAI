@@ -221,8 +221,10 @@ def get_confusion_matrix(
         y_pred = y_pred * mask
         y = y * mask
 
-    tp = (y_pred + y) == 2
-    tn = (y_pred + y) == 0
+    # compare with a tolerance rather than exactly, so values carrying floating point error still count
+    summed = y_pred + y
+    tp = torch.isclose(summed, torch.full_like(summed, 2.0))
+    tn = torch.isclose(summed, torch.zeros_like(summed))
 
     if mask is not None:
         # When masking, TN must only count locations where the mask is 1
