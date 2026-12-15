@@ -17,7 +17,7 @@ import numpy as np
 import torch
 from parameterized import parameterized
 
-from monai.losses import DiceCELoss
+from monai.losses import DiceCELoss, DiceLoss
 
 TEST_CASES = [
     [  # shape: (2, 2, 3), (2, 1, 3)
@@ -107,6 +107,18 @@ class TestDiceCELoss(unittest.TestCase):
         loss = DiceCELoss()
         with self.assertRaises(ValueError):
             loss.forward(torch.ones((1, 3, 4, 4)), torch.ones((1, 2, 4, 4)))
+
+    def test_weight_label_smoothing(self):
+        input = torch.tensor([[[[1.0, 0.5], [0.0, -0.5]], [[0.0, -0.5], [1.0, 0.5]]]])
+        target = torch.tensor([[[[0, 0], [1, 1]]]])
+        weight = torch.tensor([1.0, 25.0])
+        loss = DiceCELoss(
+            to_onehot_y=True, softmax=True, weight=weight, lambda_dice=0.3, lambda_ce=2.0, label_smoothing=0.1
+        )
+        result = loss(input, target)
+        dice = DiceLoss(to_onehot_y=True, softmax=True, weight=weight)(input, target)
+        ce = torch.nn.CrossEntropyLoss(weight=weight, label_smoothing=0.1)(input, target[:, 0])
+        torch.testing.assert_close(result, 0.3 * dice + 2.0 * ce)
 
     # def test_ill_reduction(self):
     #     with self.assertRaisesRegex(ValueError, ""):
