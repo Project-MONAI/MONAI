@@ -178,6 +178,12 @@ def get_confusion_matrix(
         ValueError: when `y_pred` and `y` have different shapes.
     """
 
+    # bool + bool is a logical OR, so the `(y_pred + y) == 2` test below never matches and loses every true positive.
+    if y_pred.dtype == torch.bool:
+        y_pred = y_pred.float()
+    if y.dtype == torch.bool:
+        y = y.float()
+
     original_y = y
     if not include_background:
         y_pred, y = ignore_background(y_pred=y_pred, y=y)
@@ -215,8 +221,10 @@ def get_confusion_matrix(
         y_pred = y_pred * mask
         y = y * mask
 
-    tp = (y_pred + y) == 2
-    tn = (y_pred + y) == 0
+    # compare with a tolerance rather than exactly, so values carrying floating point error still count
+    summed = y_pred + y
+    tp = torch.isclose(summed, torch.full_like(summed, 2.0))
+    tn = torch.isclose(summed, torch.zeros_like(summed))
 
     if mask is not None:
         # When masking, TN must only count locations where the mask is 1

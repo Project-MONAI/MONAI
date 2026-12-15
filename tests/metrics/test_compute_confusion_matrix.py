@@ -502,6 +502,25 @@ class TestConfusionMatrix(unittest.TestCase):
         with self.assertRaises(NotImplementedError):
             compute_confusion_matrix_metric("diagnostic likelihood ratio", TEST_CASE_LR[0])
 
+    def test_bool_inputs_match_float_inputs(self):
+        """Bool masks (e.g. ``pred > 0.5``) must give the same confusion matrix as their float equivalents."""
+        generator = torch.Generator().manual_seed(0)
+        y_pred = torch.rand(2, 3, 8, 8, generator=generator) > 0.5
+        y = torch.rand(2, 3, 8, 8, generator=generator) > 0.5
+
+        for include_background in (True, False):
+            expected = get_confusion_matrix(y_pred.float(), y.float(), include_background=include_background)
+            result = get_confusion_matrix(y_pred, y, include_background=include_background)
+            assert_allclose(result, expected, type_test=False)
+            self.assertTrue(bool((result[..., 0] > 0).all()))  # true positives are counted
+
+    def test_counts_tolerate_floating_point_error(self):
+        """Values off by float rounding (e.g. 1 + 1e-7) must still count as positives and negatives."""
+        y = torch.tensor([[[1.0, 1.0, 0.0, 0.0]]])
+        y_pred = torch.tensor([[[1.0 + 1e-7, 1.0, 1e-9, 0.0]]])
+        result = get_confusion_matrix(y_pred, y, include_background=True)
+        assert_allclose(result, torch.tensor([[[2.0, 0.0, 2.0, 0.0]]]), type_test=False)
+
 
 if __name__ == "__main__":
     unittest.main()

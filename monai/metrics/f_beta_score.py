@@ -61,6 +61,13 @@ class FBetaScore(CumulativeIterationMetric):
 
 
 def get_f_beta_score(y_pred: torch.Tensor, y: torch.Tensor, include_background: bool = True) -> torch.Tensor:
+    # The true positive/negative counts below test `y_pred + y`; for bool tensors that sum is a logical OR,
+    # which never equals 2, so every true positive would be lost. Count on float values instead.
+    if y_pred.dtype == torch.bool:
+        y_pred = y_pred.float()
+    if y.dtype == torch.bool:
+        y = y.float()
+
     if not include_background:
         y_pred, y = ignore_background(y_pred=y_pred, y=y)
 
@@ -73,8 +80,10 @@ def get_f_beta_score(y_pred: torch.Tensor, y: torch.Tensor, include_background: 
     # As for classification tasks, S equals to 1.
     y_pred = y_pred.view(batch_size, n_class, -1)
     y = y.view(batch_size, n_class, -1)
-    tp = (y_pred + y) == 2
-    tn = (y_pred + y) == 0
+    # compare with a tolerance rather than exactly, so values carrying floating point error still count
+    summed = y_pred + y
+    tp = torch.isclose(summed, torch.full_like(summed, 2.0))
+    tn = torch.isclose(summed, torch.zeros_like(summed))
 
     tp = tp.sum(dim=[2]).float()
     tn = tn.sum(dim=[2]).float()
