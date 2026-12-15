@@ -498,6 +498,12 @@ Intensity
     :members:
     :special-members: __call__
 
+`RandNonCentralChiNoise`
+""""""""""""""""""""""""
+.. autoclass:: RandNonCentralChiNoise
+    :members:
+    :special-members: __call__
+
 `RandCoarseTransform`
 """""""""""""""""""""
 .. autoclass:: RandCoarseTransform
@@ -1545,6 +1551,12 @@ Intensity (Dict)
 .. image:: https://raw.githubusercontent.com/Project-MONAI/DocImages/main/transforms/RandRicianNoised.png
     :alt: example of RandRicianNoised
 .. autoclass:: RandRicianNoised
+    :members:
+    :special-members: __call__
+
+`RandNonCentralChiNoised`
+"""""""""""""""""""""""""
+.. autoclass:: RandNonCentralChiNoised
     :members:
     :special-members: __call__
 

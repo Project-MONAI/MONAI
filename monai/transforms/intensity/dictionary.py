@@ -48,6 +48,7 @@ from monai.transforms.intensity.array import (
     RandGibbsNoise,
     RandHistogramShift,
     RandKSpaceSpikeNoise,
+    RandNonCentralChiNoise,
     RandRicianNoise,
     RandScaleIntensity,
     RandScaleIntensityFixedMean,
@@ -69,6 +70,7 @@ from monai.utils.enums import PostFix
 
 __all__ = [
     "RandGaussianNoised",
+    "RandNonCentralChiNoised",
     "RandRicianNoised",
     "ShiftIntensityd",
     "RandShiftIntensityd",
@@ -156,6 +158,8 @@ __all__ = [
     "KSpaceSpikeNoiseDict",
     "RandHistogramShiftD",
     "RandHistogramShiftDict",
+    "RandNonCentralChiNoiseD",
+    "RandNonCentralChiNoiseDict",
     "RandRicianNoiseD",
     "RandRicianNoiseDict",
     "RandCoarseDropoutD",
@@ -234,6 +238,85 @@ class RandGaussianNoised(RandomizableTransform, MapTransform):
 
         for key in self.key_iterator(d):
             d[key] = self.rand_gaussian_noise(img=d[key], randomize=False)
+        return d
+
+
+class RandNonCentralChiNoised(RandomizableTransform, MapTransform):
+    """
+    Dictionary-based version :py:class:`monai.transforms.RandNonCentralChiNoise`.
+    Add non-central chi noise to the specified image keys. Whether to apply noise is decided once per
+    call based on ``prob``, and independent non-central chi noise is then sampled for each key.
+    This generalizes Rician noise (``degrees_of_freedom=2``) to arbitrary degrees of freedom.
+
+    Args:
+        keys: Keys of the corresponding items to be transformed.
+            See also: :py:class:`monai.transforms.compose.MapTransform`.
+        prob: Probability to add non-central chi noise to the dictionary.
+        mean: Mean or "center" of the Gaussian distributions sampled to make up
+            the noise.
+        std: Standard deviation (spread) of the Gaussian distributions sampled
+            to make up the noise. Must be non-negative. Note that in zero-signal
+            background regions, the expected noise floor scales approximately as
+            ``sqrt(degrees_of_freedom) * std``.
+        degrees_of_freedom: Number of Gaussian distributions (degrees of freedom, ``k >= 1``).
+            Defaults to 2 (Rician noise). For ``N`` quadrature MRI coils, use ``2 * N``
+            (e.g., 64 for 32 quadrature coils).
+        channel_wise: If True, treats each channel of the image separately.
+        relative: If True, the spread of the sampled Gaussian distributions will
+            be ``std`` times the standard deviation of the image or channel's intensity
+            histogram.
+        sample_std: If True, sample the spread of the Gaussian distributions
+            uniformly from 0 to ``std``.
+        dtype: Output data type; if None, same as input image. Defaults to ``np.float32``.
+        allow_missing_keys: Don't raise exception if key is missing.
+    """
+
+    backend = RandNonCentralChiNoise.backend
+
+    def __init__(
+        self,
+        keys: KeysCollection,
+        prob: float = 0.1,
+        mean: Sequence[float] | float = 0.0,
+        std: Sequence[float] | float = 1.0,
+        degrees_of_freedom: int = 2,
+        channel_wise: bool = False,
+        relative: bool = False,
+        sample_std: bool = True,
+        dtype: DtypeLike = np.float32,
+        allow_missing_keys: bool = False,
+    ) -> None:
+        MapTransform.__init__(self, keys, allow_missing_keys)
+        RandomizableTransform.__init__(self, prob)
+        self.rand_non_central_chi_noise = RandNonCentralChiNoise(
+            prob=1.0,
+            mean=mean,
+            std=std,
+            degrees_of_freedom=degrees_of_freedom,
+            channel_wise=channel_wise,
+            relative=relative,
+            sample_std=sample_std,
+            dtype=dtype,
+        )
+
+    def set_random_state(
+        self, seed: int | None = None, state: np.random.RandomState | None = None
+    ) -> RandNonCentralChiNoised:
+        super().set_random_state(seed, state)
+        self.rand_non_central_chi_noise.set_random_state(seed, state)
+        return self
+
+    def __call__(self, data: Mapping[Hashable, NdarrayOrTensor]) -> dict[Hashable, NdarrayOrTensor]:
+        d = dict(data)
+        self.randomize(None)
+        if not self._do_transform:
+            for key in self.key_iterator(d):
+                d[key] = convert_to_tensor(d[key], track_meta=get_track_meta())
+            return d
+
+        self.rand_non_central_chi_noise.randomize(None)
+        for key in self.key_iterator(d):
+            d[key] = self.rand_non_central_chi_noise(d[key], randomize=False)
         return d
 
 
@@ -1986,6 +2069,7 @@ class ComputeHoVerMapsd(MapTransform):
 
 
 RandGaussianNoiseD = RandGaussianNoiseDict = RandGaussianNoised
+RandNonCentralChiNoiseD = RandNonCentralChiNoiseDict = RandNonCentralChiNoised
 RandRicianNoiseD = RandRicianNoiseDict = RandRicianNoised
 ShiftIntensityD = ShiftIntensityDict = ShiftIntensityd
 RandShiftIntensityD = RandShiftIntensityDict = RandShiftIntensityd
