@@ -162,6 +162,26 @@ class TestNormalizeIntensity(NumpyImageTestCase2D):
         assert_allclose(inv, img, type_test=False, rtol=1e-4, atol=1e-4)
         self.assertEqual(len(inv.applied_operations), 0)
 
+    @parameterized.expand(
+        [
+            ["global", {}],
+            ["channelwise", {"channel_wise": True}],
+            ["nonzero", {"nonzero": True}],
+            ["channelwise_nonzero", {"nonzero": True, "channel_wise": True}],
+        ]
+    )
+    def test_inverse_does_not_modify_input(self, _, args):
+        self.addCleanup(set_track_meta, get_track_meta())
+        set_track_meta(True)
+        img = MetaTensor(torch.randn(3, 6, 6) * 5 + 2)
+        img[0, :2] = 0
+        normalizer = NormalizeIntensity(**args)
+        out = normalizer(img.clone())
+        out_values = out.as_tensor().clone()
+        inv = normalizer.inverse(out)
+        assert_allclose(out.as_tensor(), out_values, type_test=False, rtol=0, atol=0)
+        assert_allclose(inv, img, type_test=False, rtol=1e-4, atol=1e-4)
+
     @parameterized.expand([["global", {}], ["channelwise", {"channel_wise": True}]])
     def test_inverse_nonzero_value_equal_to_mean(self, _, args):
         """A non-zero voxel equal to the mean becomes exactly 0 and must still be restored."""
