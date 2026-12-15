@@ -158,6 +158,12 @@ class TestResidualUnit2D(TorchImageTestCase2D):
         self.assertEqual(out.shape, expected_shape)
 
     def test_stride_and_dilation(self):
+        """Test ResidualUnit with combined strides and dilation across 1D/2D/3D cases.
+
+        Verifies that the residual projection inherits the configured dilation, the
+        output spatial shape matches expectations, the forward output equals
+        ``conv(x) + residual(x)``, and input gradients are finite.
+        """
         cases = [
             # (spatial_dims, in_ch, out_ch, strides, kernel_size, dilation, subunits, input_spatial, expected_spatial)
             (1, 1, 4, 2, 3, 2, 2, (32,), (16,)),
