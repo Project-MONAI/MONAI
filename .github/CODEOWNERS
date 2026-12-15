@@ -1,3 +1,8 @@
+# Agent instructions and the review-bot config steer every coding agent and every
+# automated review, so they are reviewed like code rather than edited in passing.
+/AGENTS.md @KumoLiu @ericspod @Nic-Ma
+/.coderabbit.yaml @KumoLiu @ericspod @Nic-Ma
+
 /monai/ @KumoLiu @ericspod @Nic-Ma
 /docs/ @KumoLiu @ericspod @Nic-Ma
 /tests/ @KumoLiu @ericspod @Nic-Ma

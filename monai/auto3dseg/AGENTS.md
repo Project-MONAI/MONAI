@@ -4,8 +4,9 @@ This package holds the Auto3DSeg algorithms: data analysis (`analyzer.py`),
 algorithm generation (`algo_gen.py`), operations on the generated bundles
 (`operations.py`), and result summaries (`seg_summarizer.py`). The user-facing
 runner, bundle generator, and ensemble builder live one level up in
-`monai/apps/auto3dseg` (`AutoRunner`, `BundleGen`, `EnsembleBuilder`); most
-changes need to consider both places.
+`monai/apps/auto3dseg` (`AutoRunner` in `auto_runner.py`, `BundleGen` in
+`bundle_gen.py`, `AlgoEnsembleBuilder` in `ensemble_builder.py`); most changes
+need to consider both places.
 
 ## Things that are easy to get wrong
 

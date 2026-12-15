@@ -19,6 +19,6 @@ segmentation), `pathology`, `nuclick`, `nnunet`, `generation`,
 - Several apps wrap external toolkits or model hubs. Those dependencies stay
   optional and are reached through `monai.utils.optional_import`, so that
   `import monai.apps` works without them.
-- Version-sensitive metadata (model zoo entries in `mmars`, TCIA collection
-  info) is data, not code: update the JSON or metadata file and its tests,
-  not the loader.
+- Version-sensitive metadata is data, not loader logic. The MMAR model
+  catalogue is the `MODEL_DESC` tuple in `monai/apps/mmars/model_desc.py`;
+  change the table and the tests that read it, not `mmars.py`.

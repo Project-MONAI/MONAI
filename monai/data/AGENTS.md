@@ -22,6 +22,7 @@
   import cleanly when its backend package is missing.
 - `monai.data.DataLoader` extends the PyTorch loader with MONAI defaults;
   check it before reaching for `torch.utils.data.DataLoader` in MONAI code.
-- Test images and other binary data do not belong in this repository. Tests
-  fetch data through `tests.utils` helpers from the MONAI-extra-test-data
-  releases; see `tests/AGENTS.md`.
+- Do not add new test images or other binary data; fetch data through the
+  `tests.test_utils` helpers from the MONAI-extra-test-data releases (see
+  `tests/AGENTS.md`). The binaries already tracked under `tests/testing_data`
+  are existing fixtures that tests still reference — leave them in place.
