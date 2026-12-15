@@ -723,6 +723,12 @@ class DiceCELoss(_Loss):
     In this implementation, two deprecated parameters ``size_average`` and ``reduce``, and the parameter ``ignore_index`` are
     not supported.
 
+    Note:
+        When ``weight`` and ``label_smoothing > 0`` are used together, the class weights
+        are also applied to the smoothed labels by ``torch.nn.CrossEntropyLoss``, which
+        can favor heavily weighted classes even when they are not the target class.
+        See ``label_smoothing`` for details.
+
     """
 
     def __init__(
@@ -783,6 +789,11 @@ class DiceCELoss(_Loss):
             label_smoothing: a value in [0, 1] range. If > 0, the labels are smoothed
                 by the given factor to reduce overfitting.
                 Defaults to 0.0.
+                When ``weight`` is also provided, ``torch.nn.CrossEntropyLoss`` applies the
+                class weights to the smoothed labels as well, so a heavily weighted class
+                can be favored even when it is not the target class (see
+                https://github.com/pytorch/pytorch/issues/104776). Consider using
+                ``label_smoothing=0`` if this behavior is undesirable.
 
         """
         super().__init__()
