@@ -13,11 +13,14 @@ from __future__ import annotations
 
 import builtins
 import copy
+import functools
+import io
 import json
 import os
 import pickle
 import sys
 import tempfile
+import traceback
 import unittest
 import warnings
 from pathlib import Path
@@ -31,7 +34,6 @@ from monai.bundle.config_item import ConfigItem
 from monai.data import DataLoader, Dataset
 from monai.transforms import Compose, LoadImaged, RandTorchVisiond
 from monai.utils import min_version, optional_import
-from tests.test_utils import TimedCall
 
 _, has_tv = optional_import("torchvision", "0.8.0", min_version)
 yaml, has_yaml = optional_import("yaml")
@@ -47,14 +49,37 @@ def _open_with_cp1252_default(file, mode="r", *args, **kwargs):
     return _builtin_open(file, mode, *args, **kwargs)
 
 
-@TimedCall(seconds=100, force_quit=True)
+def with_eof_input(func):
+    """
+    Run a debugger case in the test process with empty input, as a spawned worker would see it.
+    Errors are re-raised as ``RuntimeError`` with the formatted traceback and an exit returns ``None``, as with
+    ``TimedCall``, and the previous trace function (e.g. coverage) is restored because ``pdb`` clears it on exit.
+    """
+
+    @functools.wraps(func)
+    def _wrapper(*args, **kwargs):
+        orig_trace = sys.gettrace()
+        try:
+            with mock.patch("sys.stdin", io.StringIO()), mock.patch("sys.stdout", io.StringIO()):
+                return func(*args, **kwargs)
+        except SystemExit:  # pdb exits at end of input from Python 3.14, which ended a worker with no result
+            return None
+        except Exception as e:
+            raise RuntimeError(traceback.format_exc()) from e
+        finally:
+            sys.settrace(orig_trace)
+
+    return _wrapper
+
+
+@with_eof_input
 def case_pdb(sarg=None):
     config = {"transform": {"_target_": "Compose", "transforms": [], "_debug_": True}}
     parser = ConfigParser(config=config)
     parser.get_parsed_content()
 
 
-@TimedCall(seconds=100, force_quit=True)
+@with_eof_input
 def case_pdb_inst(sarg=None):
     config = {"transform": {"_target_": "Compose", "transforms": [], "_mode_": "debug"}}
     parser = ConfigParser(config=config)
