@@ -49,6 +49,7 @@ class TestRandRicianNoise(NumpyImageTestCase2D):
 
     @parameterized.expand([[p, cw] for p in TEST_NDARRAYS for cw in (True, False)])
     def test_input_unchanged(self, in_type, channel_wise):
+        """The input image is not modified, with and without ``channel_wise``."""
         data = self.imt.astype(np.float32)
         im = in_type(data.copy())
         rician_fn = RandRicianNoise(prob=1.0, std=0.5, channel_wise=channel_wise)

@@ -64,6 +64,7 @@ class TestRandCoarseShuffle(unittest.TestCase):
 
     @parameterized.expand([[p] for p in TEST_NDARRAYS])
     def test_input_unchanged(self, im_type):
+        """The input image is not modified when the holes are shuffled."""
         data = np.arange(64, dtype=np.float32).reshape((1, 4, 4, 4))
         im = im_type(data.copy())
         g = RandCoarseShuffle(holes=2, spatial_size=2, prob=1.0)

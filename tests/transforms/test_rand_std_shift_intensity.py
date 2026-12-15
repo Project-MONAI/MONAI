@@ -40,6 +40,7 @@ class TestRandStdShiftIntensity(NumpyImageTestCase2D):
 
     @parameterized.expand([[p] for p in TEST_NDARRAYS])
     def test_input_unchanged(self, p):
+        """The input image is not modified, so repeated calls with a fixed factor give the same result."""
         image = p(self.imt.astype(np.float32))
         shifter = RandStdShiftIntensity(factors=(1.0, 1.0), prob=1.0)
         result = shifter(image)

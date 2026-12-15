@@ -107,6 +107,7 @@ class TestRandCoarseDropout(unittest.TestCase):
 
     @parameterized.expand([[p, dh] for p in TEST_NDARRAYS for dh in (True, False)])
     def test_input_unchanged(self, im_type, dropout_holes):
+        """The input image is not modified, for both values of ``dropout_holes``."""
         data = np.random.RandomState(0).rand(3, 8, 8).astype(np.float32)
         im = im_type(data.copy())
         dropout = RandCoarseDropout(holes=2, spatial_size=3, dropout_holes=dropout_holes, fill_value=(2, 3), prob=1.0)

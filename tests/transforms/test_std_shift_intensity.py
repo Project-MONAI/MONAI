@@ -72,6 +72,7 @@ class TestStdShiftIntensity(NumpyImageTestCase2D):
             np.testing.assert_equal(result.dtype, dtype_numpy_to_torch(trans_dtype))
 
     def test_input_unchanged(self):
+        """The input image is not modified, so repeated calls give the same result."""
         for p in TEST_NDARRAYS:
             for nonzero in [True, False]:
                 for channel_wise in [True, False]:
