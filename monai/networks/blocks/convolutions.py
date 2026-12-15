@@ -304,13 +304,17 @@ class ResidualUnit(nn.Module):
         if np.prod(strides) != 1 or in_channels != out_channels:
             rkernel_size = kernel_size
             rpadding = padding
+            rdilation = dilation
 
             if np.prod(strides) == 1:  # if only adapting number of channels a 1x1 kernel is used with no padding
                 rkernel_size = 1
                 rpadding = 0
+                rdilation = 1
 
             conv_type = Conv[Conv.CONV, self.spatial_dims]
-            self.residual = conv_type(in_channels, out_channels, rkernel_size, strides, rpadding, bias=bias)
+            self.residual = conv_type(
+                in_channels, out_channels, rkernel_size, strides, rpadding, dilation=rdilation, bias=bias
+            )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         res: torch.Tensor = self.residual(x)  # create the additive residual from x

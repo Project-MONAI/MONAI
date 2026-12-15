@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import unittest
 
+import torch
+
 from monai.networks.blocks import Convolution, ResidualUnit
 from tests.test_utils import TorchImageTestCase2D, TorchImageTestCase3D
 
@@ -144,12 +146,64 @@ class TestResidualUnit2D(TorchImageTestCase2D):
         out = conv(self.imt)
         expected_shape = (1, self.output_channels, self.im_shape[0], self.im_shape[1])
         self.assertEqual(out.shape, expected_shape)
+        # 1x1 channel-adaptation residual should not inherit dilation
+        self.assertEqual(conv.residual.kernel_size, (1, 1))
+        self.assertEqual(conv.residual.padding, (0, 0))
+        self.assertEqual(conv.residual.dilation, (1, 1))
 
     def test_dropout1(self):
         conv = ResidualUnit(2, 1, self.output_channels, dropout=0.15)
         out = conv(self.imt)
         expected_shape = (1, self.output_channels, self.im_shape[0], self.im_shape[1])
         self.assertEqual(out.shape, expected_shape)
+
+    def test_stride_and_dilation(self):
+        """Test ResidualUnit with combined strides and dilation across 1D/2D/3D cases.
+
+        Verifies that the residual projection inherits the configured dilation, the
+        output spatial shape matches expectations, the forward output equals
+        ``conv(x) + residual(x)``, and input gradients are finite.
+        """
+        cases = [
+            # (spatial_dims, in_ch, out_ch, strides, kernel_size, dilation, subunits, input_spatial, expected_spatial)
+            (1, 1, 4, 2, 3, 2, 2, (32,), (16,)),
+            (2, 1, 4, 2, 3, 2, 2, (32, 32), (16, 16)),
+            (2, 4, 4, 2, 3, 2, 1, (31, 33), (16, 17)),
+            (2, 1, 4, 3, 5, 3, 2, (32, 29), (11, 10)),
+            (2, 1, 4, (2, 1), (3, 5), (2, 3), 2, (32, 25), (16, 25)),
+            (3, 1, 4, 2, 3, 2, 2, (16, 15, 14), (8, 8, 7)),
+        ]
+        for spatial_dims, in_ch, out_ch, strides, kernel_size, dilation, subunits, in_spatial, exp_spatial in cases:
+            with self.subTest(
+                spatial_dims=spatial_dims,
+                in_ch=in_ch,
+                out_ch=out_ch,
+                strides=strides,
+                kernel_size=kernel_size,
+                dilation=dilation,
+                subunits=subunits,
+                in_spatial=in_spatial,
+            ):
+                torch.manual_seed(0)
+                unit = ResidualUnit(
+                    spatial_dims=spatial_dims,
+                    in_channels=in_ch,
+                    out_channels=out_ch,
+                    strides=strides,
+                    kernel_size=kernel_size,
+                    subunits=subunits,
+                    dilation=dilation,
+                )
+                x = torch.rand(1, in_ch, *in_spatial, requires_grad=True)
+                out = unit(x)
+                self.assertEqual(out.shape, (1, out_ch, *exp_spatial))
+                expected_dilation = (dilation,) * spatial_dims if isinstance(dilation, int) else tuple(dilation)
+                self.assertEqual(unit.residual.dilation, expected_dilation)
+                expected_out = unit.conv(x) + unit.residual(x)
+                torch.testing.assert_close(out, expected_out)
+                out.sum().backward()
+                self.assertIsNotNone(x.grad)
+                self.assertTrue(torch.isfinite(x.grad).all())
 
 
 if __name__ == "__main__":
