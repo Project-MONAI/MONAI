@@ -119,6 +119,8 @@ class TestAffineRegistration(unittest.TestCase):
                 self.assertEqual(affine.dtype, torch.float32)
                 self.assertTrue(torch.isfinite(registered).all())
                 self.assertTrue(torch.isfinite(affine).all())
+                before = _max_corner_error(torch.eye(3), expected, (27, 29))
+                self.assertLess(_max_corner_error(affine, expected, (27, 29)), 0.25 * before)
                 torch.testing.assert_close(affine[:2, 2], expected[:2, 2], atol=0.1, rtol=0)
 
     def test_inputs_requiring_grad(self):
