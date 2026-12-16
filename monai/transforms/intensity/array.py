@@ -1048,6 +1048,9 @@ class NormalizeIntensity(InvertibleTransform):
         subs, divs = info["sub"], info["div"]
         zeroed = info.get("zeroed_idx") if info["nonzero"] else None
         out: torch.Tensor = convert_to_tensor(data, track_meta=get_track_meta())  # type: ignore[assignment]
+        if info["channel_wise"] or zeroed is not None:
+            # the restore below assigns into ``out``, which may share memory with ``data``
+            out = out.clone()
 
         def _restore(x, sub, div, zeroed_idx=None):
             if zeroed_idx is None:
