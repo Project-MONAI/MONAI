@@ -93,6 +93,28 @@ class TestAffineRegistration(unittest.TestCase):
             self.assertFalse(torch.is_grad_enabled())
         self.assertFalse(registered.requires_grad)
 
+    def test_works_inside_inference_mode(self):
+        image = _asymmetric_image((15, 17))
+        with torch.inference_mode():
+            fixed = image.clone()
+            self.assertTrue(torch.is_inference(fixed))
+            registered, affine = AffineRegistration(num_iter=2, kernel_size=3)(fixed, fixed)
+            self.assertTrue(torch.is_inference_mode_enabled())
+        self.assertFalse(registered.requires_grad)
+        self.assertFalse(affine.requires_grad)
+        self.assertFalse(torch.is_inference(registered))
+
+    def test_half_precision_inputs_use_float32_optimization(self):
+        image = _asymmetric_image((15, 17))
+        for dtype in (torch.float16, torch.bfloat16):
+            with self.subTest(dtype=dtype):
+                fixed = image.to(dtype=dtype)
+                registered, affine = AffineRegistration(num_iter=2, kernel_size=3)(fixed, fixed)
+                self.assertEqual(registered.dtype, dtype)
+                self.assertEqual(affine.dtype, dtype)
+                self.assertTrue(torch.isfinite(registered).all())
+                self.assertTrue(torch.isfinite(affine).all())
+
     def test_inputs_requiring_grad(self):
         fixed = _asymmetric_image((15, 17))
         weight = torch.ones(1, requires_grad=True)

@@ -39,6 +39,9 @@ class AffineRegistration(Transform):
 
     This transform performs optimization on every call and returns
     ``(registered, affine)``, with both outputs detached from the input graph.
+    Half-precision inputs are optimized in single precision and cast back for
+    the outputs. Optimization also runs when called inside ``no_grad`` or
+    ``inference_mode`` contexts.
     Its dictionary counterpart is
     :class:`AffineRegistrationd`.
 
@@ -82,6 +85,7 @@ class AffineRegistration(Transform):
         self.mode = mode
         self.padding_mode = padding_mode
 
+    @torch.inference_mode(False)
     @torch.enable_grad()
     def __call__(self, fixed: torch.Tensor, moving: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         if not isinstance(fixed, torch.Tensor) or not isinstance(moving, torch.Tensor):
@@ -98,7 +102,14 @@ class AffineRegistration(Transform):
         fixed_input, moving_input = fixed, moving
         fixed = fixed.as_tensor() if isinstance(fixed, MetaTensor) else fixed
         moving = moving.as_tensor() if isinstance(moving, MetaTensor) else moving
-        fixed, moving = fixed.detach(), moving.detach()
+        output_dtype = moving.dtype
+        compute_dtype = torch.float32 if output_dtype in (torch.float16, torch.bfloat16) else output_dtype
+        if torch.is_inference(fixed):
+            fixed = fixed.clone()
+        if torch.is_inference(moving):
+            moving = moving.clone()
+        fixed = fixed.detach().to(dtype=compute_dtype)
+        moving = moving.detach().to(dtype=compute_dtype)
 
         ndim = fixed.ndim - 1
         if ndim not in (2, 3):
@@ -142,7 +153,8 @@ class AffineRegistration(Transform):
 
         affine = torch.cat((best_params, bottom), dim=0)
         with torch.no_grad():
-            registered = warp(moving_batched, affine).squeeze(0)
+            registered = warp(moving_batched, affine).squeeze(0).to(dtype=output_dtype)
+        affine = affine.to(dtype=output_dtype)
         if isinstance(fixed_input, MetaTensor):
             meta_source = moving_input if isinstance(moving_input, MetaTensor) else fixed_input
             registered = MetaTensor(registered, meta=deepcopy(meta_source.meta))
