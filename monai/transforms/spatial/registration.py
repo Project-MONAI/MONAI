@@ -204,3 +204,6 @@ class AffineRegistrationd(MapTransform):
         result[self.registered_key] = registered
         result[self.affine_key] = affine
         return result
+
+
+AffineRegistrationD = AffineRegistrationDict = AffineRegistrationd
