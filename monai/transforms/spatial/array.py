@@ -542,13 +542,16 @@ class Spacing(InvertibleTransform, LazyTransform):
             if lazy_:
                 raise NotImplementedError("recompute_affine is not supported with lazy evaluation.")
             ac = align_corners if align_corners is not None else self.sp_resample.align_corners
+            # the grid the data is on now: resampling is skipped when the change is within AFFINE_TOL
+            grid = np.asarray(to_affine_nd(sr, convert_to_numpy(data_array.affine)), dtype=float)
             # output voxel -> input voxel; with diagonal=True the output axes can be flipped or permuted
-            g = np.linalg.solve(affine_, new_affine)[:sr, :sr]
+            g = np.linalg.solve(affine_, grid)[:sr, :sr]
             src = np.abs(g).argmax(axis=0)  # input axis behind each output axis
-            # compare axis directions, since g scales with pixdim
-            off_axis = g / np.linalg.norm(g, axis=0, keepdims=True)
-            off_axis[src, np.arange(sr)] = 0
-            if len(set(src)) == sr and np.allclose(off_axis, 0, atol=AFFINE_TOL):
+            # compare axis directions in world space, so the check does not depend on the input or output spacing
+            in_axes = affine_[:sr, :sr][:, src] * np.sign(g[src, np.arange(sr)])
+            in_axes = in_axes / np.linalg.norm(in_axes, axis=0)
+            out_axes = grid[:sr, :sr] / np.linalg.norm(grid[:sr, :sr], axis=0)
+            if len(set(src)) == sr and np.allclose(in_axes, out_axes, rtol=0, atol=1e-5):
                 # scale the input extent onto the actual output shape, then map it back to the input axes
                 a = scale_affine([original_spatial_shape[k] for k in src], actual_shape, align_corners=ac)
                 p = np.eye(sr + 1)
@@ -559,7 +562,7 @@ class Spacing(InvertibleTransform, LazyTransform):
                 new_affine = affine_ @ p @ a
             else:
                 # the output grid is not aligned with the input axes (diagonal=True with a rotated input)
-                new_affine = new_affine @ scale_affine(list(output_shape), actual_shape, align_corners=ac)
+                new_affine = grid @ scale_affine(list(output_shape), actual_shape, align_corners=ac)
             data_array.affine = convert_to_dst_type(new_affine, affine_)[0]  # type: ignore
         return data_array
 

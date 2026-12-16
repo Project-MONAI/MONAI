@@ -397,6 +397,22 @@ class TestSpacingCase(unittest.TestCase):
         res = Spacing(pixdim=0.02, diagonal=True, recompute_affine=True)(img)
         assert_allclose(res.affine, expected.affine, type_test=False, atol=1e-6)
 
+    @parameterized.expand(
+        [
+            # resampled onto the world axes; over 512 voxels the rotation adds up to 0.26 voxel
+            ("small_rotation", [[1.0, -5e-4, 0], [5e-4, 1.0, 0], [0, 0, 1]], (1.0, 1.0), (4, 512)),
+            # large input spacing, resampled along the first axis
+            ("large_spacing", [[1000.0, 0.1, 0], [0, 1.0, 0], [0, 0, 1]], (500.0, 1.0), (4, 100)),
+            # the change is within AFFINE_TOL, so the data is not resampled and keeps the input affine
+            ("not_resampled", [[1000.0, 0.1, 0], [0, 1.0, 0], [0, 0, 1]], (1000.0, 1.0), (4, 100)),
+        ]
+    )
+    def test_recompute_affine_matches_resampled_grid(self, _, affine, pixdim, shape):
+        img = MetaTensor(torch.zeros(1, *shape), affine=torch.tensor(affine, dtype=torch.float64))
+        expected = Spacing(pixdim=pixdim, diagonal=True)(img)
+        res = Spacing(pixdim=pixdim, diagonal=True, recompute_affine=True)(img)
+        assert_allclose(res.affine, expected.affine, type_test=False, rtol=0, atol=1e-6)
+
     def test_property_no_change(self):
         affine = torch.tensor(
             [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]], dtype=torch.float32, device="cpu"
