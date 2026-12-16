@@ -846,7 +846,7 @@ Spatial
     :special-members: __call__
 
 `AffineRegistration`
-"""""""""""""""""
+""""""""""""""""""""
 .. autoclass:: AffineRegistration
     :members:
     :special-members: __call__

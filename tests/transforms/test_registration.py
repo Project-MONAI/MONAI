@@ -21,10 +21,18 @@ from monai.data import MetaTensor
 from monai.losses import LocalNormalizedCrossCorrelationLoss
 from monai.networks.layers import AffineTransform
 from monai.transforms import AffineRegistration, AffineRegistrationd, Compose
+from monai.utils import SpaceKeys
 
 
 def _asymmetric_image(shape):
-    """Randomly placed blobs covering the whole field of view, so rotation and scale are well constrained."""
+    """Create an image with randomly placed blobs across its field of view.
+
+    Args:
+        shape: Spatial shape of the image.
+
+    Returns:
+        A channel-first image tensor with one channel.
+    """
     generator = torch.Generator().manual_seed(0)
     coords = torch.meshgrid(*(torch.linspace(0, 1, size) for size in shape), indexing="ij")
     image = torch.zeros(shape)
@@ -36,7 +44,14 @@ def _asymmetric_image(shape):
 
 
 def _known_affine(shape):
-    """Small rotation in the first two axes, anisotropic scale and translation, about the image center."""
+    """Create a small affine with rotation, anisotropic scale, and translation.
+
+    Args:
+        shape: Spatial shape that determines the center of rotation.
+
+    Returns:
+        A homogeneous pull affine matrix in voxel coordinates.
+    """
     d = len(shape)
     linear = torch.eye(d)
     c, s = math.cos(0.06), math.sin(0.06)
@@ -50,7 +65,16 @@ def _known_affine(shape):
 
 
 def _max_corner_error(a, b, shape):
-    """Largest distance, in voxels, between where ``a`` and ``b`` send the image corners."""
+    """Measure the largest displacement disagreement at image corners.
+
+    Args:
+        a: First homogeneous affine matrix.
+        b: Second homogeneous affine matrix.
+        shape: Spatial shape defining the image corners.
+
+    Returns:
+        Maximum Euclidean corner displacement in voxels.
+    """
     corners = torch.tensor([[*p, 1.0] for p in itertools.product(*((0.0, n - 1.0) for n in shape))])
     return torch.linalg.norm((corners @ (a - b).T)[:, :-1], dim=1).max().item()
 
@@ -139,13 +163,23 @@ class TestAffineRegistration(unittest.TestCase):
     def test_metatensor_output(self):
         image = _asymmetric_image((15, 17))
         fixed_affine = torch.diag(torch.tensor([2.0, 2.0, 1.0], dtype=torch.float64))
-        fixed = MetaTensor(image, affine=fixed_affine)
-        moving = MetaTensor(image.clone(), meta={"filename_or_obj": "moving.nii"})
+        fixed = MetaTensor(image, affine=fixed_affine, meta={"space": SpaceKeys.RAS})
+        moving = MetaTensor(image.clone(), meta={"filename_or_obj": "moving.nii", "space": SpaceKeys.LPS})
         registered, affine = AffineRegistration(num_iter=1, kernel_size=3)(fixed, moving)
         self.assertIsInstance(registered, MetaTensor)
         torch.testing.assert_close(registered.affine, fixed_affine)
+        self.assertEqual(registered.meta["space"], SpaceKeys.RAS)
         self.assertEqual(registered.meta["filename_or_obj"], "moving.nii")
         self.assertNotIsInstance(affine, MetaTensor)
+
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA is required to test CUDA autocast")
+    def test_cuda_autocast_keeps_flat_window_loss_finite(self):
+        fixed = torch.zeros((1, 15, 17), device="cuda")
+        moving = torch.zeros_like(fixed)
+        with torch.autocast(device_type="cuda", dtype=torch.float16):
+            registered, affine = AffineRegistration(num_iter=2, kernel_size=3)(fixed, moving)
+        self.assertTrue(torch.isfinite(registered).all())
+        self.assertTrue(torch.isfinite(affine).all())
 
     def test_rejects_nearest_mode(self):
         with self.assertRaises(ValueError):

@@ -22,6 +22,8 @@ from monai.losses import LocalNormalizedCrossCorrelationLoss
 from monai.networks.layers import AffineTransform
 from monai.transforms.transform import MapTransform, Transform
 
+__all__ = ["AffineRegistration", "AffineRegistrationd", "AffineRegistrationD", "AffineRegistrationDict"]
+
 
 class AffineRegistration(Transform):
     """Optimize a pull affine transform to register one moving image to one fixed image.
@@ -90,6 +92,20 @@ class AffineRegistration(Transform):
     @torch.inference_mode(False)
     @torch.enable_grad()
     def __call__(self, fixed: torch.Tensor, moving: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Register a moving image to a fixed image by optimizing a pull affine.
+
+        Args:
+            fixed: Channel-first fixed image with shape ``(C, *spatial)``.
+            moving: Channel-first moving image with the same shape, device, and dtype as ``fixed``.
+
+        Returns:
+            A tuple of the registered moving image and estimated pull affine matrix.
+
+        Raises:
+            TypeError: If either input is not a floating point tensor.
+            ValueError: If image shapes, devices, dtypes, or the initial affine are invalid.
+            RuntimeError: If the registration loss becomes non-finite.
+        """
         if not isinstance(fixed, torch.Tensor) or not isinstance(moving, torch.Tensor):
             raise TypeError("fixed and moving must be torch.Tensor instances")
         if fixed.ndim not in (3, 4) or moving.ndim != fixed.ndim:
@@ -141,8 +157,9 @@ class AffineRegistration(Transform):
         for step in range(self.num_iter + 1):
             optimizer.zero_grad()
             affine = torch.cat((params, bottom), dim=0)
-            registered = warp(moving_batched, affine)
-            loss = loss_fn(registered, fixed_batched)
+            with torch.autocast(device_type=moving.device.type, enabled=False):
+                registered = warp(moving_batched, affine)
+                loss = loss_fn(registered, fixed_batched)
             if not torch.isfinite(loss):
                 raise RuntimeError(f"non-finite loss at step {step}; check the inputs for NaN or Inf values")
             if loss.item() < best_loss:
@@ -154,11 +171,12 @@ class AffineRegistration(Transform):
             optimizer.step()
 
         affine = torch.cat((best_params, bottom), dim=0)
-        with torch.no_grad():
+        with torch.no_grad(), torch.autocast(device_type=moving.device.type, enabled=False):
             registered = warp(moving_batched, affine).squeeze(0).to(dtype=output_dtype)
         if isinstance(fixed_input, MetaTensor):
             meta_source = moving_input if isinstance(moving_input, MetaTensor) else fixed_input
             registered = MetaTensor(registered, meta=deepcopy(meta_source.meta))
+            registered.meta["space"] = deepcopy(fixed_input.meta["space"])
             registered.affine = fixed_input.affine.clone()
         return registered, affine
 
@@ -169,6 +187,18 @@ class AffineRegistrationd(MapTransform):
     Writes the registered moving image and its pull affine matrix to configured
     output keys, making registration usable in :py:class:`Compose` pipelines.
     See :class:`AffineRegistration` for coordinate and input conventions.
+
+    Args:
+        fixed_key: Key for the fixed image in the input mapping.
+        moving_key: Key for the moving image in the input mapping.
+        registered_key: Output key for the registered image. Defaults to ``"registered"``.
+        affine_key: Output key for the estimated pull affine matrix. Defaults to ``"affine"``.
+        num_iter: Number of Adam optimization steps.
+        learning_rate: Adam learning rate.
+        kernel_size: Odd spatial window size for the LNCC objective. Defaults to 9.
+        initial_affine: Optional initial pull affine matrix. Defaults to identity.
+        mode: Interpolation mode passed to :py:class:`AffineTransform`.
+        padding_mode: Padding mode passed to :py:class:`AffineTransform`.
     """
 
     def __init__(
@@ -199,6 +229,21 @@ class AffineRegistrationd(MapTransform):
         )
 
     def __call__(self, data: Mapping[Hashable, Any]) -> dict[Hashable, Any]:
+        """Register the moving image in a mapping and store both outputs.
+
+        Args:
+            data: Mapping containing the configured fixed and moving image keys.
+
+        Returns:
+            A copy of ``data`` with the registered image and affine matrix under
+            the configured output keys.
+
+        Raises:
+            KeyError: If either configured input key is missing.
+            TypeError: If either input image is not a floating point tensor.
+            ValueError: If input shapes, devices, dtypes, or the initial affine are invalid.
+            RuntimeError: If the registration loss becomes non-finite.
+        """
         result = dict(data)
         registered, affine = self.registration(result[self.fixed_key], result[self.moving_key])
         result[self.registered_key] = registered
