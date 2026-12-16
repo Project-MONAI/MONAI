@@ -820,7 +820,13 @@ class PydicomReader(ImageReader):
         affine[1, 3] = sy
         affine[2, 0] = cz * dr
         affine[2, 1] = rz * dc
-        affine[2, 2] = 1.0
+        # the third column is the normal of the image plane (row cosines x column cosines), so a single
+        # slice keeps a non-singular affine for coronal, sagittal and oblique orientations; its length
+        # stays 1 because a single slice does not carry a slice spacing
+        normal = np.cross((rx, ry, rz), (cx, cy, cz))
+        normal_norm = float(np.linalg.norm(normal))
+        normal = normal / normal_norm if normal_norm > 0.0 else np.array([0.0, 0.0, 1.0])
+        affine[:3, 2] = normal
         affine[2, 3] = sz
 
         # 3d
