@@ -173,7 +173,7 @@ class TestNormalizeIntensity(NumpyImageTestCase2D):
     def test_inverse_does_not_modify_input(self, _, args):
         self.addCleanup(set_track_meta, get_track_meta())
         set_track_meta(True)
-        img = MetaTensor(torch.randn(3, 6, 6) * 5 + 2)
+        img = MetaTensor(torch.randn(3, 6, 6, generator=torch.Generator().manual_seed(0)) * 5 + 2)
         img[0, :2] = 0
         normalizer = NormalizeIntensity(**args)
         out = normalizer(img.clone())
