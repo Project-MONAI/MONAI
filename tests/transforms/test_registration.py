@@ -11,71 +11,129 @@
 
 from __future__ import annotations
 
+import itertools
+import math
 import unittest
 
 import torch
 
+from monai.data import MetaTensor
 from monai.losses import LocalNormalizedCrossCorrelationLoss
 from monai.networks.layers import AffineTransform
 from monai.transforms import AffineRegistration, AffineRegistrationd, Compose
 
 
 def _asymmetric_image(shape):
-    coords = torch.meshgrid(*(torch.arange(size, dtype=torch.float32) for size in shape), indexing="ij")
+    """Randomly placed blobs covering the whole field of view, so rotation and scale are well constrained."""
+    generator = torch.Generator().manual_seed(0)
+    coords = torch.meshgrid(*(torch.linspace(0, 1, size) for size in shape), indexing="ij")
     image = torch.zeros(shape)
-    centers = [
-        tuple(size * fraction for size, fraction in zip(shape, fractions[-len(shape) :]))
-        for fractions in ((0.28, 0.36, 0.42), (0.69, 0.61, 0.31), (0.43, 0.76, 0.72))
-    ]
-    widths = (0.11, 0.16, 0.08)
-    for index, (center, width) in enumerate(zip(centers, widths)):
-        exponent = sum(((axis - position) / (width * size)) ** 2 for axis, position, size in zip(coords, center, shape))
-        image += (1.0 + index * 0.7) * torch.exp(-0.5 * exponent)
+    for index in range(30):
+        center = torch.rand(len(shape), generator=generator) * 0.9 + 0.05
+        distance = sum((axis - position) ** 2 for axis, position in zip(coords, center))
+        image += (0.5 + index % 3) * torch.exp(-0.5 * distance / 0.07**2)
     return image.unsqueeze(0)
 
 
+def _known_affine(shape):
+    """Small rotation in the first two axes, anisotropic scale and translation, about the image center."""
+    d = len(shape)
+    linear = torch.eye(d)
+    c, s = math.cos(0.06), math.sin(0.06)
+    linear[:2, :2] = torch.tensor([[c, -s], [s, c]])
+    linear = linear @ torch.diag(torch.tensor([1.04, 0.97, 1.02][:d]))
+    center = (torch.tensor(shape, dtype=torch.float32) - 1) / 2
+    matrix = torch.eye(d + 1)
+    matrix[:d, :d] = linear
+    matrix[:d, d] = center - linear @ center + torch.tensor([0.9, -0.7, 0.6][:d])
+    return matrix
+
+
+def _max_corner_error(a, b, shape):
+    """Largest distance, in voxels, between where ``a`` and ``b`` send the image corners."""
+    corners = torch.tensor([[*p, 1.0] for p in itertools.product(*((0.0, n - 1.0) for n in shape))])
+    return torch.linalg.norm((corners @ (a - b).T)[:, :-1], dim=1).max().item()
+
+
 class TestAffineRegistration(unittest.TestCase):
-    def test_registration_recovers_small_pull_translation(self):
-        for shape in ((27, 29), (17, 19, 21)):
+    def test_recovers_known_pull_affine(self):
+        for shape in ((61, 67), (25, 27, 31)):
             with self.subTest(shape=shape):
-                self._check_registration(shape)
+                d = len(shape)
+                fixed = _asymmetric_image(shape)
+                expected = _known_affine(shape)
+                warp = AffineTransform(normalized=False, reverse_indexing=True, padding_mode="border")
+                # moving(x) = fixed(inv(expected) @ x), so the pull matrix from fixed to moving is `expected`
+                moving = warp(fixed[None], torch.linalg.inv(expected)[None])[0]
 
-    def _check_registration(self, shape):
-        spatial_dims = len(shape)
-        fixed = _asymmetric_image(shape)
-        known = torch.eye(spatial_dims + 1)
-        known[0, -1] = 0.45
-        known[1, -1] = -0.35
-        if spatial_dims == 3:
-            known[2, -1] = 0.3
-        expected = torch.linalg.inv(known)
+                registered, estimated = AffineRegistration(num_iter=300, learning_rate=0.01, kernel_size=5)(
+                    fixed, moving
+                )
 
-        warp = AffineTransform(normalized=False, reverse_indexing=True, mode="bilinear", padding_mode="border")
-        moving = warp(fixed.unsqueeze(0), known[:-1].unsqueeze(0)).squeeze(0)
-        loss_fn = LocalNormalizedCrossCorrelationLoss(spatial_dims=spatial_dims, kernel_size=5)
-        initial_loss = loss_fn(fixed.unsqueeze(0), moving.unsqueeze(0))
+                loss_fn = LocalNormalizedCrossCorrelationLoss(spatial_dims=d, kernel_size=5)
+                self.assertLess(loss_fn(registered[None], fixed[None]), loss_fn(moving[None], fixed[None]))
+                before = _max_corner_error(torch.eye(d + 1), expected, shape)
+                after = _max_corner_error(estimated, expected, shape)
+                self.assertLess(after, 0.25 * before)
+                self.assertLess((registered - fixed).square().mean(), 0.2 * (moving - fixed).square().mean())
 
-        registered, estimated = AffineRegistration(num_iter=120, learning_rate=0.025, kernel_size=5)(fixed, moving)
-
-        final_loss = loss_fn(fixed.unsqueeze(0), registered.unsqueeze(0))
-        self.assertLess(final_loss.item(), initial_loss.item())
-        self.assertTrue(torch.allclose(estimated[:-1, :-1], torch.eye(spatial_dims), atol=0.18, rtol=0))
-        self.assertTrue(torch.allclose(estimated[:-1, -1], expected[:-1, -1], atol=0.45, rtol=0))
-        self.assertLess(torch.mean((registered - fixed) ** 2).item(), torch.mean((moving - fixed) ** 2).item())
-
-    def test_dictionary_transform_works_in_compose_and_accepts_initial_affine(self):
+    def test_initial_affine_is_used(self):
         fixed = _asymmetric_image((15, 17))
         initial = torch.eye(3)
+        initial[:2, 2] = torch.tensor([1.25, -0.75])
+        _, estimated = AffineRegistration(num_iter=1, learning_rate=1e-6, kernel_size=3, initial_affine=initial)(
+            fixed, fixed
+        )
+        torch.testing.assert_close(estimated, initial, atol=1e-3, rtol=0)
+
+    def test_works_inside_no_grad(self):
+        fixed = _asymmetric_image((15, 17))
+        with torch.no_grad():
+            registered, _ = AffineRegistration(num_iter=2, kernel_size=3)(fixed, fixed)
+            self.assertFalse(torch.is_grad_enabled())
+        self.assertFalse(registered.requires_grad)
+
+    def test_inputs_requiring_grad(self):
+        fixed = _asymmetric_image((15, 17))
+        weight = torch.ones(1, requires_grad=True)
+        registered, affine = AffineRegistration(num_iter=3, kernel_size=3)(fixed, fixed * weight)
+        self.assertIsNone(weight.grad)
+        self.assertFalse(registered.requires_grad)
+        self.assertFalse(affine.requires_grad)
+
+    def test_aligned_images_stay_aligned(self):
+        fixed = _asymmetric_image((15, 17))
+        _, affine = AffineRegistration(num_iter=3, kernel_size=3)(fixed, fixed.clone())
+        torch.testing.assert_close(affine, torch.eye(3))
+
+    def test_metatensor_output(self):
+        image = _asymmetric_image((15, 17))
+        fixed_affine = torch.diag(torch.tensor([2.0, 2.0, 1.0], dtype=torch.float64))
+        fixed = MetaTensor(image, affine=fixed_affine)
+        moving = MetaTensor(image.clone(), meta={"filename_or_obj": "moving.nii"})
+        registered, affine = AffineRegistration(num_iter=1, kernel_size=3)(fixed, moving)
+        self.assertIsInstance(registered, MetaTensor)
+        torch.testing.assert_close(registered.affine, fixed_affine)
+        self.assertEqual(registered.meta["filename_or_obj"], "moving.nii")
+        self.assertNotIsInstance(affine, MetaTensor)
+
+    def test_rejects_nearest_mode(self):
+        with self.assertRaises(ValueError):
+            AffineRegistration(mode="nearest")
+
+    def test_rejects_non_finite_input(self):
+        fixed = _asymmetric_image((15, 17))
+        moving = fixed.clone()
+        moving[0, 5, 5] = float("nan")
+        with self.assertRaises(RuntimeError):
+            AffineRegistration(num_iter=2, kernel_size=3)(fixed, moving)
+
+    def test_dictionary_transform_in_compose(self):
+        fixed = _asymmetric_image((15, 17))
         transform = Compose(
             [
                 AffineRegistrationd(
-                    "image",
-                    "moving",
-                    registered_key="aligned",
-                    affine_key="matrix",
-                    num_iter=2,
-                    kernel_size=3,
-                    initial_affine=initial,
+                    "image", "moving", registered_key="aligned", affine_key="matrix", num_iter=2, kernel_size=3
                 )
             ]
         )

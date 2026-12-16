@@ -12,10 +12,12 @@
 from __future__ import annotations
 
 from collections.abc import Hashable, Mapping
+from copy import deepcopy
 from typing import Any
 
 import torch
 
+from monai.data.meta_tensor import MetaTensor
 from monai.losses import LocalNormalizedCrossCorrelationLoss
 from monai.networks.layers import AffineTransform
 from monai.transforms.transform import MapTransform, Transform
@@ -31,10 +33,13 @@ class AffineRegistration(Transform):
     ``affine_transform`` convention, in array index order. By default, rotation
     is about the coordinate origin. The same convention is used for
     ``initial_affine`` and the estimated matrix. The inputs are assumed to share
-    a voxel grid; MetaTensor physical affines are not used for alignment.
+    a voxel grid; MetaTensor physical affines are not used for alignment. When
+    given MetaTensors, the registered image uses the fixed image's affine
+    metadata because it is sampled onto the fixed image's grid.
 
     This transform performs optimization on every call and returns
-    ``(registered, affine)``. Its dictionary counterpart is
+    ``(registered, affine)``, with both outputs detached from the input graph.
+    Its dictionary counterpart is
     :class:`AffineRegistrationd`.
 
     Args:
@@ -43,7 +48,9 @@ class AffineRegistration(Transform):
         kernel_size: Odd spatial window size for the LNCC objective. Defaults to 9.
         initial_affine: Optional ``(D, D+1)`` or homogeneous ``(D+1, D+1)``
             pull matrix. Defaults to identity.
-        mode: Interpolation mode passed to :py:class:`AffineTransform`.
+        mode: Interpolation mode passed to :py:class:`AffineTransform`. Only
+            ``"bilinear"`` is supported because nearest-neighbor sampling has no
+            gradient with respect to the affine matrix.
         padding_mode: Padding mode passed to :py:class:`AffineTransform`.
 
     Note:
@@ -66,6 +73,8 @@ class AffineRegistration(Transform):
             raise ValueError(f"learning_rate must be positive, got {learning_rate}")
         if kernel_size < 1 or kernel_size % 2 == 0:
             raise ValueError(f"kernel_size must be a positive odd number, got {kernel_size}")
+        if mode != "bilinear":
+            raise ValueError(f'only mode="bilinear" is differentiable with respect to the affine matrix, got {mode}')
         self.num_iter = num_iter
         self.learning_rate = learning_rate
         self.kernel_size = kernel_size
@@ -73,6 +82,7 @@ class AffineRegistration(Transform):
         self.mode = mode
         self.padding_mode = padding_mode
 
+    @torch.enable_grad()
     def __call__(self, fixed: torch.Tensor, moving: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         if not isinstance(fixed, torch.Tensor) or not isinstance(moving, torch.Tensor):
             raise TypeError("fixed and moving must be torch.Tensor instances")
@@ -84,6 +94,11 @@ class AffineRegistration(Transform):
             raise TypeError("fixed and moving must have floating point dtypes")
         if fixed.device != moving.device or fixed.dtype != moving.dtype:
             raise ValueError("fixed and moving must have the same device and dtype")
+
+        fixed_input, moving_input = fixed, moving
+        fixed = fixed.as_tensor() if isinstance(fixed, MetaTensor) else fixed
+        moving = moving.as_tensor() if isinstance(moving, MetaTensor) else moving
+        fixed, moving = fixed.detach(), moving.detach()
 
         ndim = fixed.ndim - 1
         if ndim not in (2, 3):
@@ -108,16 +123,30 @@ class AffineRegistration(Transform):
         fixed_batched = fixed.unsqueeze(0)
         moving_batched = moving.unsqueeze(0)
         bottom = moving.new_tensor([[0] * ndim + [1]])
-        for _ in range(self.num_iter):
+        best_loss = float("inf")
+        best_params = params.detach().clone()
+        for step in range(self.num_iter + 1):
             optimizer.zero_grad()
             affine = torch.cat((params, bottom), dim=0)
             registered = warp(moving_batched, affine)
             loss = loss_fn(registered, fixed_batched)
+            if not torch.isfinite(loss):
+                raise RuntimeError(f"non-finite loss at step {step}; check the inputs for NaN or Inf values")
+            if loss.item() < best_loss:
+                best_loss = loss.item()
+                best_params = params.detach().clone()
+            if step == self.num_iter:
+                break
             loss.backward()
             optimizer.step()
 
-        affine = torch.cat((params.detach(), bottom), dim=0)
-        registered = warp(moving_batched, affine).squeeze(0)
+        affine = torch.cat((best_params, bottom), dim=0)
+        with torch.no_grad():
+            registered = warp(moving_batched, affine).squeeze(0)
+        if isinstance(fixed_input, MetaTensor):
+            meta_source = moving_input if isinstance(moving_input, MetaTensor) else fixed_input
+            registered = MetaTensor(registered, meta=deepcopy(meta_source.meta))
+            registered.affine = fixed_input.affine.clone()
         return registered, affine
 
 
