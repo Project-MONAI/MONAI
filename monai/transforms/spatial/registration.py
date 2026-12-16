@@ -39,8 +39,10 @@ class AffineRegistration(Transform):
 
     This transform performs optimization on every call and returns
     ``(registered, affine)``, with both outputs detached from the input graph.
-    Half-precision inputs are optimized in single precision and cast back for
-    the outputs. Optimization also runs when called inside ``no_grad`` or
+    Half-precision inputs are optimized in single precision. The registered
+    image is cast back to the input dtype, while the affine matrix retains the
+    optimization dtype (single precision for half-precision inputs).
+    Optimization also runs when called inside ``no_grad`` or
     ``inference_mode`` contexts.
     Its dictionary counterpart is
     :class:`AffineRegistrationd`.
@@ -154,7 +156,6 @@ class AffineRegistration(Transform):
         affine = torch.cat((best_params, bottom), dim=0)
         with torch.no_grad():
             registered = warp(moving_batched, affine).squeeze(0).to(dtype=output_dtype)
-        affine = affine.to(dtype=output_dtype)
         if isinstance(fixed_input, MetaTensor):
             meta_source = moving_input if isinstance(moving_input, MetaTensor) else fixed_input
             registered = MetaTensor(registered, meta=deepcopy(meta_source.meta))

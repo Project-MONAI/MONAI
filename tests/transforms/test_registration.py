@@ -105,15 +105,21 @@ class TestAffineRegistration(unittest.TestCase):
         self.assertFalse(torch.is_inference(registered))
 
     def test_half_precision_inputs_use_float32_optimization(self):
-        image = _asymmetric_image((15, 17))
+        fixed = _asymmetric_image((27, 29))
+        expected = torch.eye(3)
+        expected[0, 2], expected[1, 2] = 0.65, -0.45
+        warp = AffineTransform(normalized=False, reverse_indexing=True, padding_mode="border")
+        moving = warp(fixed[None], torch.linalg.inv(expected)[None])[0]
         for dtype in (torch.float16, torch.bfloat16):
             with self.subTest(dtype=dtype):
-                fixed = image.to(dtype=dtype)
-                registered, affine = AffineRegistration(num_iter=2, kernel_size=3)(fixed, fixed)
+                registered, affine = AffineRegistration(num_iter=120, learning_rate=0.02, kernel_size=5)(
+                    fixed.to(dtype=dtype), moving.to(dtype=dtype)
+                )
                 self.assertEqual(registered.dtype, dtype)
-                self.assertEqual(affine.dtype, dtype)
+                self.assertEqual(affine.dtype, torch.float32)
                 self.assertTrue(torch.isfinite(registered).all())
                 self.assertTrue(torch.isfinite(affine).all())
+                torch.testing.assert_close(affine[:2, 2], expected[:2, 2], atol=0.1, rtol=0)
 
     def test_inputs_requiring_grad(self):
         fixed = _asymmetric_image((15, 17))
