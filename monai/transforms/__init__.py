@@ -514,6 +514,7 @@ from .spatial.dictionary import (
     ZoomDict,
 )
 from .spatial.functional import spatial_resample
+from .spatial.registration import AffineRegistration, AffineRegistrationD, AffineRegistrationd, AffineRegistrationDict
 from .traits import LazyTrait, MultiSampleTrait, RandomizableTrait, ReduceTrait, ThreadUnsafe
 from .transform import LazyTransform, MapTransform, Randomizable, RandomizableTransform, Transform, apply_transform
 from .utility.array import (
