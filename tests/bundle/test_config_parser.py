@@ -11,8 +11,16 @@
 
 from __future__ import annotations
 
+import builtins
+import copy
+import functools
+import io
+import json
 import os
+import pickle
+import sys
 import tempfile
+import traceback
 import unittest
 import warnings
 from pathlib import Path
@@ -26,20 +34,52 @@ from monai.bundle.config_item import ConfigItem
 from monai.data import DataLoader, Dataset
 from monai.transforms import Compose, LoadImaged, RandTorchVisiond
 from monai.utils import min_version, optional_import
-from tests.test_utils import TimedCall
 
 _, has_tv = optional_import("torchvision", "0.8.0", min_version)
-_, has_yaml = optional_import("yaml")
+yaml, has_yaml = optional_import("yaml")
+
+NON_ASCII_TEXT = "Lungenknoten ≥ 3 mm, Größe, 肺結節"
+_builtin_open = builtins.open
 
 
-@TimedCall(seconds=100, force_quit=True)
+def _open_with_cp1252_default(file, mode="r", *args, **kwargs):
+    """``open`` as on a system whose default encoding is cp1252 (e.g. Windows)."""
+    if "b" not in mode:
+        kwargs.setdefault("encoding", "cp1252")
+    return _builtin_open(file, mode, *args, **kwargs)
+
+
+def with_eof_input(func):
+    """
+    Run a debugger case in the test process with empty input, as a spawned worker would see it.
+    Errors are re-raised as ``RuntimeError`` with the formatted traceback and an exit returns ``None``, as with
+    ``TimedCall``, and the previous trace function (e.g. coverage) is restored because ``pdb`` clears it on exit.
+    """
+
+    @functools.wraps(func)
+    def _wrapper(*args, **kwargs):
+        orig_trace = sys.gettrace()
+        try:
+            with mock.patch("sys.stdin", io.StringIO()), mock.patch("sys.stdout", io.StringIO()):
+                return func(*args, **kwargs)
+        except SystemExit:  # pdb exits at end of input from Python 3.14, which ended a worker with no result
+            return None
+        except Exception as e:
+            raise RuntimeError(traceback.format_exc()) from e
+        finally:
+            sys.settrace(orig_trace)
+
+    return _wrapper
+
+
+@with_eof_input
 def case_pdb(sarg=None):
     config = {"transform": {"_target_": "Compose", "transforms": [], "_debug_": True}}
     parser = ConfigParser(config=config)
     parser.get_parsed_content()
 
 
-@TimedCall(seconds=100, force_quit=True)
+@with_eof_input
 def case_pdb_inst(sarg=None):
     config = {"transform": {"_target_": "Compose", "transforms": [], "_mode_": "debug"}}
     parser = ConfigParser(config=config)
@@ -306,8 +346,11 @@ class TestConfigParser(unittest.TestCase):
             parser.get_parsed_content("transform", instantiate=True, eval_expr=True)
 
     def test_pdb(self):
-        with self.assertRaisesRegex(RuntimeError, ".*bdb.BdbQuit.*"):
-            case_pdb()
+        if sys.version_info >= (3, 14):  # BdbQuit is no longer raised for Python 3.14 and up
+            self.assertEqual(case_pdb(), None)
+        else:
+            with self.assertRaisesRegex(RuntimeError, ".*bdb.BdbQuit.*"):
+                case_pdb()
         self.assertEqual(case_pdb_inst(), None)  # pdb.runcall without input is None
 
     def test_get_via_attributes(self):
@@ -386,6 +429,176 @@ class TestConfigParser(unittest.TestCase):
 
             self.assertEqual(parser["key1"], expected_overridden_val)
             self.assertEqual(parser["key2"], expected_merged_vals)
+
+
+class TestConfigProxy(unittest.TestCase):
+    """Nested dot-/bracket-notation access on ConfigParser (issue #6837)."""
+
+    def setUp(self):
+        self.config = {
+            "A": {"B": {"C": 1, "D": [10, 20]}},
+            "training": {"trainer": {"max_epochs": 100, "lr": 0.001}},
+            "transforms": [{"keys": "image"}, {"keys": "label"}],
+            "my_dims": 2,
+            "dims_1": "$@my_dims + 1",
+        }
+        self.parser = ConfigParser(config=self.config, globals={"monai": "monai"})
+
+    def test_nested_attribute_access(self):
+        self.assertEqual(self.parser.A.B.C, 1)
+        self.assertEqual(self.parser.training.trainer.max_epochs, 100)
+        self.assertEqual(self.parser.training.trainer.lr, 0.001)
+        self.assertEqual(self.parser.dims_1, 3)
+
+    def test_nested_index_access(self):
+        self.assertEqual(self.parser.A.B.D[0], 10)
+        self.assertEqual(self.parser.A.B.D[1], 20)
+        self.assertEqual(self.parser.transforms[0].keys, "image")
+        self.assertEqual(self.parser.transforms[1].keys, "label")
+
+    def test_raw_and_container_protocol(self):
+        self.assertEqual(self.parser.A._raw, {"B": {"C": 1, "D": [10, 20]}})
+        self.assertEqual(len(self.parser.A.B.D), 2)
+        self.assertEqual(list(self.parser.A.B.D), [10, 20])
+        self.assertIn("B", self.parser.A)
+        self.assertTrue(self.parser.A.B.D)
+        self.assertFalse(ConfigParser(config={"e": []}, globals={"monai": "monai"}).e)
+
+    def test_native_index_fallback(self):
+        # bracket access falls back to native container semantics when there is no
+        # config key of that name: negative indexing still works.
+        self.assertEqual(self.parser.A.B.D[-1], 20)
+
+    def test_attribute_write_through(self):
+        # attribute assignment updates the config source and is visible from both
+        # ``parser.<id>`` and ``get_parsed_content``.
+        self.parser.A.X = [2, 3]
+        self.assertEqual(self.parser.A.X, [2, 3])
+        self.assertIn("X", self.parser.get_parsed_content("A"))
+        self.assertEqual(self.parser.get_parsed_content("A::X"), [2, 3])
+
+    def test_item_write_through(self):
+        self.parser.A.B["C"] = 99
+        self.assertEqual(self.parser.A.B.C, 99)
+        self.assertEqual(self.parser.get_parsed_content("A::B::C"), 99)
+        self.parser.A.B.D[0] = 11
+        self.assertEqual(self.parser.A.B.D._raw, [11, 20])
+        self.assertEqual(self.parser.get_parsed_content("A::B::D"), [11, 20])
+
+    def test_delete_write_through(self):
+        del self.parser.A.B["C"]
+        self.assertNotIn("C", self.parser.get_parsed_content("A::B"))
+        del self.parser.training.trainer
+        self.assertNotIn("trainer", self.parser.get_parsed_content("training"))
+
+    def test_copy_and_pickle_yield_raw_container(self):
+        # proxies copy/pickle as their underlying container (pre-proxy behaviour).
+        a = self.parser.A
+        self.assertEqual(copy.copy(a), {"B": {"C": 1, "D": [10, 20]}})
+        self.assertEqual(copy.deepcopy(a), {"B": {"C": 1, "D": [10, 20]}})
+        self.assertEqual(pickle.loads(pickle.dumps(a)), {"B": {"C": 1, "D": [10, 20]}})  # trusted in-process roundtrip
+
+    def test_config_key_shadows_container_method(self):
+        # a config key named like a dict method shadows it on attribute access;
+        # use bracket notation / ._raw to reach the real container.
+        parser = ConfigParser(config={"sec": {"keys": "image"}}, globals={"monai": "monai"})
+        self.assertEqual(parser.sec.keys, "image")
+        self.assertEqual(parser.sec["keys"], "image")
+        self.assertEqual(list(parser.sec._raw.keys()), ["keys"])
+
+    def test_ref_backed_proxy_write_through(self):
+        # Writes/deletes on a proxy reached via $@ref must update the real backing config
+        # node (i.e. "target"), not crash on the raw ref string (regression for the @ref
+        # write crash: parser.alias["x"] = ... raised ValueError before this fix).
+        parser = ConfigParser(config={"target": {"x": 1, "y": 2}, "alias": "$@target"}, globals={"monai": "monai"})
+        parser.alias["x"] = 99
+        # The change must be visible via both the backing id and a fresh alias proxy.
+        self.assertEqual(parser.get_parsed_content("target::x"), 99)
+        self.assertEqual(parser.alias["x"], 99)
+        del parser.alias["y"]
+        self.assertNotIn("y", parser.get_parsed_content("target"))
+
+    def test_chained_ref_backed_proxy_write_through(self):
+        # _backing_id() must follow the full ref chain, not just one hop.
+        parser = ConfigParser(
+            config={"target": {"x": 1, "y": 2}, "mid": "$@target", "alias": "$@mid"}, globals={"monai": "monai"}
+        )
+        parser.alias["x"] = 99
+        self.assertEqual(parser.get_parsed_content("target::x"), 99)
+        del parser.alias["y"]
+        self.assertNotIn("y", parser.get_parsed_content("target"))
+
+    def test_ref_backed_proxy_attribute_read(self):
+        # Dot-notation must agree with bracket-notation on a proxy reached via $@ref:
+        # "alias::x" has no id in the resolver, but "x" is a key of the aliased node, so
+        # both notations must resolve it (parser.alias.x raised AttributeError before this
+        # fix, while parser.alias["x"] returned the value).
+        parser = ConfigParser(config={"target": {"x": 1, "y": 2}, "alias": "$@target"}, globals={"monai": "monai"})
+        self.assertEqual(parser.alias.x, parser.alias["x"])
+        self.assertEqual(parser.alias.x, 1)
+        # a key absent from the container still falls back to the container's own methods
+        self.assertEqual(sorted(parser.alias.keys()), ["x", "y"])
+
+    def test_chained_ref_backed_proxy_attribute_read(self):
+        # dot-notation must follow the full ref chain, as _backing_id() does for writes.
+        parser = ConfigParser(
+            config={"target": {"x": 1}, "mid": "$@target", "alias": "$@mid"}, globals={"monai": "monai"}
+        )
+        self.assertEqual(parser.alias.x, 1)
+
+    def test_raw_is_read_only(self):
+        with self.assertRaises(AttributeError):
+            self.parser.A._raw = {"something": "else"}
+        with self.assertRaises(AttributeError):
+            del self.parser.A._raw
+
+    def test_missing_raises(self):
+        with self.assertRaises(IndexError):
+            _ = self.parser.A.B.D[5]
+        with self.assertRaises(KeyError):
+            _ = self.parser.A.B["nonexistent"]
+        with self.assertRaises(AttributeError):
+            _ = self.parser.A.nonexistent
+
+
+class TestConfigFileEncoding(unittest.TestCase):
+    """Config files are UTF-8, whatever the default encoding of the system."""
+
+    @parameterized.expand([("json",), ("yaml",)])
+    def test_load_utf8_config(self, fmt):
+        if fmt == "yaml" and not has_yaml:
+            self.skipTest("Requires pyyaml")
+        with tempfile.TemporaryDirectory() as tempdir:
+            filepath = Path(tempdir) / f"config.{fmt}"
+            content = json.dumps({"note": NON_ASCII_TEXT}, ensure_ascii=False)
+            filepath.write_bytes(content.encode("utf-8"))
+            with mock.patch("builtins.open", _open_with_cp1252_default):
+                config = ConfigParser.load_config_file(filepath)
+            self.assertEqual(config["note"], NON_ASCII_TEXT)
+
+    def test_export_utf8_json(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            filepath = Path(tempdir) / "config.json"
+            with mock.patch("builtins.open", _open_with_cp1252_default):
+                ConfigParser.export_config_file({"note": NON_ASCII_TEXT}, filepath, ensure_ascii=False)
+            self.assertEqual(json.loads(filepath.read_bytes().decode("utf-8")), {"note": NON_ASCII_TEXT})
+
+    @skipUnless(has_yaml, "Requires pyyaml")
+    def test_export_utf8_yaml(self):
+        with tempfile.TemporaryDirectory() as tempdir:
+            filepath = Path(tempdir) / "config.yaml"
+            with mock.patch("builtins.open", _open_with_cp1252_default):
+                ConfigParser.export_config_file({"note": NON_ASCII_TEXT}, filepath, fmt="yaml", allow_unicode=True)
+            self.assertEqual(yaml.safe_load(filepath.read_bytes().decode("utf-8")), {"note": NON_ASCII_TEXT})
+
+    def test_load_non_utf8_config_raises(self):
+        # a cp1252-encoded file used to load under a cp1252 default; it is not valid UTF-8
+        with tempfile.TemporaryDirectory() as tempdir:
+            filepath = Path(tempdir) / "config.json"
+            filepath.write_bytes('{"note": "Größe"}'.encode("cp1252"))
+            with mock.patch("builtins.open", _open_with_cp1252_default):
+                with self.assertRaises(UnicodeDecodeError):
+                    ConfigParser.load_config_file(filepath)
 
 
 if __name__ == "__main__":

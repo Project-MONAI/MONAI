@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import collections.abc
 import math
+import operator
 import shutil
 import sys
 import tempfile
@@ -26,7 +27,7 @@ from multiprocessing.managers import ListProxy
 from multiprocessing.pool import ThreadPool
 from pathlib import Path
 from pickle import UnpicklingError
-from typing import IO, TYPE_CHECKING, Any, cast
+from typing import IO, TYPE_CHECKING, Any, SupportsIndex, TypeVar, cast, overload
 
 import numpy as np
 import torch
@@ -53,8 +54,10 @@ lmdb, _ = optional_import("lmdb")
 pd, _ = optional_import("pandas")
 kvikio_numpy, _ = optional_import("kvikio.numpy")
 
+T_co = TypeVar("T_co", covariant=True)
 
-class Dataset(_TorchDataset):
+
+class Dataset(_TorchDataset[T_co]):
     """
     A generic dataset with a length property and an optional callable data transform
     when fetching a data sample.
@@ -68,6 +71,19 @@ class Dataset(_TorchDataset):
              'seg': 'label1.nii.gz',      'seg': 'label2.nii.gz',      'seg': 'label3.nii.gz',
              'extra': 123                 'extra': 456                 'extra': 789
          },                           },                           }]
+
+    Like :py:class:`torch.utils.data.Dataset`, this class is generic in the type of a data item,
+    so that the type can be specified in the type hints, for example::
+
+        class MyData(TypedDict):
+            img: torch.Tensor
+            seg: torch.Tensor
+
+        dataset: Dataset[MyData] = Dataset(data=data, transform=transform)
+        item = dataset[0]  # MyData
+        subset = dataset[1:4]  # Subset[MyData]
+
+    The type is not checked at runtime.
     """
 
     def __init__(self, data: Sequence, transform: Sequence[Callable] | Callable | None = None) -> None:
@@ -94,7 +110,13 @@ class Dataset(_TorchDataset):
         data_i = self.data[index]
         return self.transform(data_i)
 
-    def __getitem__(self, index: int | slice | Sequence[int]):
+    @overload
+    def __getitem__(self, index: SupportsIndex) -> T_co: ...
+
+    @overload
+    def __getitem__(self, index: slice | Sequence[int]) -> Subset[T_co]: ...
+
+    def __getitem__(self, index: SupportsIndex | slice | Sequence[int]) -> T_co | Subset[T_co]:
         """
         Returns a `Subset` if `index` is a slice or Sequence, a data item otherwise.
         """
@@ -106,10 +128,11 @@ class Dataset(_TorchDataset):
         if isinstance(index, collections.abc.Sequence):
             # dataset[[1, 3, 4]]
             return Subset(dataset=self, indices=index)
-        return self._transform(index)
+        # convert integer-like indices such as `numpy.int64` to `int`, the subclasses compute with the index
+        return self._transform(operator.index(index))
 
 
-class DatasetFunc(Dataset):
+class DatasetFunc(Dataset[T_co]):
     """
     Execute function on the input dataset and leverage the output to act as a new Dataset.
     It can be used to load / fetch the basic dataset items, like the list of `image, label` paths.
@@ -159,7 +182,7 @@ class DatasetFunc(Dataset):
         self.data = self.func(src, **self.kwargs) if func is None else func(src, **kwargs)
 
 
-class PersistentDataset(Dataset):
+class PersistentDataset(Dataset[T_co]):
     """
     Persistent storage of pre-computed values to efficiently manage larger than memory dictionary format data,
     it can operate transforms for specific fields.  Results from the non-random transform components are computed
@@ -210,8 +233,12 @@ class PersistentDataset(Dataset):
 
         Cached data is expected to be tensors, primitives, or dictionaries keying to these values. Numpy arrays will
         be converted to tensors, however any other object type returned by transforms will not be loadable since
-        `torch.load` will be used with `weights_only=True` to prevent loading of potentially malicious objects.
-        Legacy cache files may not be loadable and may need to be recomputed.
+        `torch.load` will be used with `weights_only=True` by default to prevent loading of potentially malicious
+        objects. Legacy cache files may not be loadable and may need to be recomputed. MetaTensor objects can be saved
+        and loaded with their metadata preserved if `track_meta` is True, however the objects stored in the metadata
+        must be acceptable as serialisable by `torch.load` by default or if they have been white-listed with
+        `torch.serialization.add_safe_globals`. Any other object type may be stored but will fail to load and force
+        a cache recompute.
 
     Lazy Resampling:
         If you make use of the lazy resampling feature of `monai.transforms.Compose`, please refer to
@@ -245,8 +272,8 @@ class PersistentDataset(Dataset):
                 may share a common cache dir provided that the transforms pre-processing is consistent.
                 If `cache_dir` doesn't exist, will automatically create it.
                 If `cache_dir` is `None`, there is effectively no caching.
-            hash_func: a callable to compute hash from data items to be cached.
-                defaults to `monai.data.utils.pickle_hashing`.
+            hash_func: a callable to compute hash from data items to be cached, defaults to
+                `monai.data.utils.pickle_hashing` which uses sha256 (previously md5 so old caches will not work).
             pickle_module: string representing the module used for pickling metadata and objects,
                 default to `"pickle"`. due to the pickle limitation in multi-processing of Dataloader,
                 we can't use `pickle` as arg directly, so here we use a string name instead.
@@ -266,17 +293,12 @@ class PersistentDataset(Dataset):
                 When this is enabled, the traced transform instance IDs will be removed from the cached MetaTensors.
                 This is useful for skipping the transform instance checks when inverting applied operations
                 using the cached content and with re-created transform instances.
-            track_meta: whether to track the meta information, if `True`, will convert to `MetaTensor`.
-                default to `False`. Cannot be used with `weights_only=True`.
+            track_meta: whether to track the meta information, defaults to False. If `True`, converts to `MetaTensor`.
             weights_only: keyword argument passed to `torch.load` when reading cached files.
-                default to `True`. When set to `True`, `torch.load` restricts loading to tensors and
-                other safe objects. Setting this to `False` is required for loading `MetaTensor`
-                objects saved with `track_meta=True`, however this creates the possibility of remote
-                code execution through `torch.load` so be aware of the security implications of doing so.
-
-        Raises:
-            ValueError: When both `track_meta=True` and `weights_only=True`, since this combination
-                prevents cached MetaTensors from being reloaded and causes perpetual cache regeneration.
+                default to `True`. When `True`, `torch.load` restricts loading to tensors and other safe objects.
+                Setting to `False` should only be done if it's absolutely necessary to load unsafe pickled data,
+                eg. MetaTensor objects with unsafe objects in their metadata. Users must verify the safety of the data
+                they intend to load before doing so.
         """
         super().__init__(data=data, transform=transform)
         self.cache_dir = Path(cache_dir) if cache_dir is not None else None
@@ -292,11 +314,6 @@ class PersistentDataset(Dataset):
         if hash_transform is not None:
             self.set_transform_hash(hash_transform)
         self.reset_ops_id = reset_ops_id
-        if track_meta and weights_only:
-            raise ValueError(
-                "Invalid argument combination: `track_meta=True` cannot be used with `weights_only=True`. "
-                "To cache and reload MetaTensors, set `track_meta=True` and `weights_only=False`."
-            )
         self.track_meta = track_meta
         self.weights_only = weights_only
 
@@ -390,9 +407,9 @@ class PersistentDataset(Dataset):
         """
         hashfile = None
         if self.cache_dir is not None:
-            data_item_md5 = self.hash_func(item_transformed).decode("utf-8")
-            data_item_md5 += self.transform_hash
-            hashfile = self.cache_dir / f"{data_item_md5}.pt"
+            data_item_hash = self.hash_func(item_transformed).decode("utf-8")
+            data_item_hash += self.transform_hash
+            hashfile = self.cache_dir / f"{data_item_hash}.pt"
 
         if hashfile is not None and hashfile.is_file():  # cache hit
             try:
@@ -438,7 +455,7 @@ class PersistentDataset(Dataset):
         return self._post_transform(pre_random_item)
 
 
-class CacheNTransDataset(PersistentDataset):
+class CacheNTransDataset(PersistentDataset[T_co]):
     """
     Extension of `PersistentDataset`, it can also cache the result of first N transforms, no matter it's random or not.
 
@@ -532,7 +549,7 @@ class CacheNTransDataset(PersistentDataset):
         return self.transform(item_transformed, start=self.cache_n_trans)
 
 
-class LMDBDataset(PersistentDataset):
+class LMDBDataset(PersistentDataset[T_co]):
     """
     Extension of `PersistentDataset` using LMDB as the backend.
 
@@ -609,24 +626,26 @@ class LMDBDataset(PersistentDataset):
         # the cache is created without multi-threading
         self._read_env: Any | None = None
         # this runs on the primary thread/process
-        self._fill_cache_start_reader(show_progress=self.progress)
-        print(f"Accessing lmdb file: {self.db_file.absolute()}.")
+        read_env = self._fill_cache_start_reader(show_progress=self.progress)
+        read_env.close()
 
     def set_data(self, data: Sequence):
         """
         Set the input data and delete all the out-dated cache content.
-
         """
+        self.close()
         super().set_data(data=data)
         self._read_env = self._fill_cache_start_reader(show_progress=self.progress)
 
     def _safe_serialize(self, val):
+        """Serialize the tensor/array `val` using the pickle protocol, and return its bytes object."""
         out = BytesIO()
         torch.save(convert_to_tensor(val), out, pickle_protocol=self.pickle_protocol)
         out.seek(0)
         return out.read()
 
     def _safe_deserialize(self, val):
+        """Load the object from the given bytes data, this must be loadable as weights only using `torch.load`."""
         return torch.load(BytesIO(val), map_location="cpu", weights_only=True)
 
     def _fill_cache_start_reader(self, show_progress=True):
@@ -637,6 +656,12 @@ class LMDBDataset(PersistentDataset):
         Args:
             show_progress: whether to show the progress bar if possible.
         """
+        # Close any open read environment before attempting write-mode access
+        # to prevent "environment already open" errors when multiple LMDBDataset
+        # instances target the same db file
+        if self._read_env is not None:
+            self._read_env.close()
+            self._read_env = None
         # create cache
         self.lmdb_kwargs["readonly"] = False
         env = lmdb.open(path=f"{self.db_file}", subdir=False, **self.lmdb_kwargs)
@@ -664,7 +689,7 @@ class LMDBDataset(PersistentDataset):
                         size = env.info()["map_size"]
                         new_size = size * 2
                         warnings.warn(
-                            f"Resizing the cache database from {int(size) >> 20}MB" f" to {int(new_size) >> 20}MB."
+                            f"Resizing the cache database from {int(size) >> 20}MB to {int(new_size) >> 20}MB."
                         )
                         env.set_mapsize(new_size)
                     except lmdb.MapResizedError:
@@ -687,10 +712,7 @@ class LMDBDataset(PersistentDataset):
         return lmdb.open(path=f"{self.db_file}", subdir=False, **self.lmdb_kwargs)
 
     def _cachecheck(self, item_transformed):
-        """
-        if the item is not found in the lmdb file, resolves to the persistent cache default behaviour.
-
-        """
+        """If the item is not found in the lmdb file, resolves to the persistent cache default behaviour."""
         if self._read_env is None:
             # this runs on multiple processes, each one should have its own env.
             self._read_env = self._fill_cache_start_reader(show_progress=False)
@@ -715,10 +737,17 @@ class LMDBDataset(PersistentDataset):
         out = dict(self._read_env.info())
         out["size"] = len(self.data)
         out["filename"] = f"{self.db_file.absolute()}"
+        self.close()
         return out
 
+    def close(self):
+        """Close the read environment and set it to None, if it exists."""
+        if self._read_env:
+            self._read_env.close()
+            self._read_env = None
 
-class CacheDataset(Dataset):
+
+class CacheDataset(Dataset[T_co]):
     """
     Dataset with cache mechanism that can load data and cache deterministic transforms' result during training.
 
@@ -953,7 +982,7 @@ class CacheDataset(Dataset):
         return data
 
 
-class SmartCacheDataset(Randomizable, CacheDataset):
+class SmartCacheDataset(Randomizable, CacheDataset[T_co]):
     """
     Re-implementation of the SmartCache mechanism in NVIDIA Clara-train SDK.
     At any time, the cache pool only keeps a subset of the whole dataset. In each epoch, only the items
@@ -1257,7 +1286,7 @@ class SmartCacheDataset(Randomizable, CacheDataset):
         return self.cache_num
 
 
-class ZipDataset(Dataset):
+class ZipDataset(Dataset[T_co]):
     """
     Zip several PyTorch datasets and output data(with the same index) together in a tuple.
     If the output of single dataset is already a tuple, flatten it and extend to the result.
@@ -1307,7 +1336,7 @@ class ZipDataset(Dataset):
         return tuple(data)
 
 
-class ArrayDataset(Randomizable, _TorchDataset):
+class ArrayDataset(Randomizable, _TorchDataset[T_co]):
     """
     Dataset for segmentation and classification tasks based on array format input data and transforms.
     It ensures the same random seeds in the randomized transforms defined for image, segmentation and label.
@@ -1382,7 +1411,7 @@ class ArrayDataset(Randomizable, _TorchDataset):
         items = [(img, img_transform), (seg, seg_transform), (labels, label_transform)]
         self.set_random_state(seed=get_seed())
         datasets = [Dataset(x[0], x[1]) for x in items if x[0] is not None]
-        self.dataset = datasets[0] if len(datasets) == 1 else ZipDataset(datasets)
+        self.dataset: Dataset[T_co] = datasets[0] if len(datasets) == 1 else ZipDataset(datasets)
 
         self._seed = 0  # transform synchronization seed
 
@@ -1392,7 +1421,16 @@ class ArrayDataset(Randomizable, _TorchDataset):
     def randomize(self, data: Any | None = None) -> None:
         self._seed = int(self.R.randint(MAX_SEED, dtype="uint32"))
 
-    def __getitem__(self, index: int):
+    @overload
+    def __getitem__(self, index: SupportsIndex) -> T_co: ...
+
+    @overload
+    def __getitem__(self, index: slice | Sequence[int]) -> Subset[T_co]: ...
+
+    def __getitem__(self, index: SupportsIndex | slice | Sequence[int]) -> T_co | Subset[T_co]:
+        """
+        Returns a `Subset` if `index` is a slice or Sequence, a data item otherwise.
+        """
         self.randomize()
         if isinstance(self.dataset, ZipDataset):
             # set transforms of each zip component
@@ -1406,7 +1444,7 @@ class ArrayDataset(Randomizable, _TorchDataset):
         return self.dataset[index]
 
 
-class NPZDictItemDataset(Dataset):
+class NPZDictItemDataset(Dataset[T_co]):
     """
     Represents a dataset from a loaded NPZ file. The members of the file to load are named in the keys of `keys` and
     stored under the keyed name. All loaded arrays must have the same 0-dimension (batch) size. Items are always dicts
@@ -1458,7 +1496,7 @@ class NPZDictItemDataset(Dataset):
         raise AssertionError("With a dict supplied to Compose, should return a dict or a list of dicts.")
 
 
-class CSVDataset(Dataset):
+class CSVDataset(Dataset[T_co]):
     """
     Dataset to load data from CSV files and generate a list of dictionaries,
     every dictionary maps to a row of the CSV file, and the keys of dictionary
@@ -1533,7 +1571,7 @@ class CSVDataset(Dataset):
         super().__init__(data=data, transform=transform)
 
 
-class GDSDataset(PersistentDataset):
+class GDSDataset(PersistentDataset[T_co]):
     """
     An extension of the PersistentDataset using direct memory access(DMA) data path between
     GPU memory and storage, thus avoiding a bounce buffer through the CPU. This direct path can increase system
@@ -1612,9 +1650,9 @@ class GDSDataset(PersistentDataset):
         hashfile = None
         # compute a cache id
         if self.cache_dir is not None:
-            data_item_md5 = self.hash_func(item_transformed).decode("utf-8")
-            data_item_md5 += self.transform_hash
-            hashfile = self.cache_dir / f"{data_item_md5}.pt"
+            data_item_hash = self.hash_func(item_transformed).decode("utf-8")
+            data_item_hash += self.transform_hash
+            hashfile = self.cache_dir / f"{data_item_hash}.pt"
 
         if hashfile is not None and hashfile.is_file():  # cache hit
             with cp.cuda.Device(self.device):
@@ -1642,6 +1680,7 @@ class GDSDataset(PersistentDataset):
                             item_k = kvikio_numpy.fromfile(
                                 f"{hashfile}-{k}-{i}", dtype=meta_i_k["dtype"], like=cp.empty(())
                             )
+                            # pyrefly: ignore [missing-attribute]
                             item_k = convert_to_tensor(item[i].reshape(meta_i_k["shape"]), device=f"cuda:{self.device}")
                             item[i].update({k: item_k, f"{k}_meta_dict": meta_i_k})
                     return item

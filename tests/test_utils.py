@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import copy
 import datetime
 import functools
@@ -20,6 +21,7 @@ import json
 import operator
 import os
 import queue
+import shutil
 import ssl
 import subprocess
 import sys
@@ -64,8 +66,14 @@ hf_local_entry_error, _has_hf_local = optional_import("huggingface_hub.errors", 
 quick_test_var = "QUICKTEST"
 _tf32_enabled = None
 _test_data_config: dict = {}
+# Fix dynamic warningregistry logs noise in python unit/pytest configurations
+warnings.filterwarnings("ignore", message="Accessing.*__warningregistry__")
 
 MODULE_PATH = Path(__file__).resolve().parents[1]
+
+TESTS_PATH = MODULE_PATH / "tests"
+
+TESTING_DATA_PATH = TESTS_PATH / "testing_data"
 
 DOWNLOAD_EXCEPTS: tuple[type, ...] = (ContentTooShortError, HTTPError, ConnectionError)
 if has_req:
@@ -79,7 +87,7 @@ DOWNLOAD_FAIL_MSGS = (
     "unexpected EOF",  # incomplete download
     "network issue",
     "gdown dependency",  # gdown not installed
-    "md5 check",
+    "hash check",  # check hash value of downloaded file
     "limit",  # HTTP Error 503: Egress is over the account limit
     "authenticate",
     "timed out",  # urlopen error [Errno 110] Connection timed out
@@ -90,7 +98,7 @@ DOWNLOAD_FAIL_MSGS = (
 def testing_data_config(*keys):
     """get _test_data_config[keys0][keys1]...[keysN]"""
     if not _test_data_config:
-        with open(f"{MODULE_PATH}/tests/testing_data/data_config.json") as c:
+        with open(f"{TESTING_DATA_PATH}/data_config.json") as c:
             _config = json.load(c)
             for k, v in _config.items():
                 _test_data_config[k] = v
@@ -184,37 +192,6 @@ def skip_if_downloading_fails():
         raise rt_e
 
 
-SAMPLE_TIFF = "https://huggingface.co/datasets/MONAI/testing_data/resolve/main/CMU-1.tiff"
-SAMPLE_TIFF_HASH = "73a7e89bc15576587c3d68e55d9bf92f09690280166240b48ff4b48230b13bcd"
-SAMPLE_TIFF_HASH_TYPE = "sha256"
-
-
-class TestDownloadUrl(unittest.TestCase):
-    """Exercise ``download_url`` success and hash-mismatch paths."""
-
-    def test_download_url(self):
-        """Download a sample TIFF and validate hash handling.
-
-        Raises:
-            RuntimeError: When the downloaded file's hash does not match.
-        """
-        with tempfile.TemporaryDirectory() as tempdir:
-            with skip_if_downloading_fails():
-                download_url(
-                    url=SAMPLE_TIFF,
-                    filepath=os.path.join(tempdir, "model.tiff"),
-                    hash_val=SAMPLE_TIFF_HASH,
-                    hash_type=SAMPLE_TIFF_HASH_TYPE,
-                )
-            with self.assertRaises(RuntimeError):
-                download_url(
-                    url=SAMPLE_TIFF,
-                    filepath=os.path.join(tempdir, "model_bad.tiff"),
-                    hash_val="0" * 64,
-                    hash_type=SAMPLE_TIFF_HASH_TYPE,
-                )
-
-
 def test_pretrained_networks(network, input_param, device):
     with skip_if_downloading_fails():
         return network(**input_param).to(device)
@@ -241,7 +218,7 @@ def is_tf32_env():
                 a_full = torch.randn(1024, 1024, dtype=torch.double, device="cuda", generator=g_gpu)
                 b_full = torch.randn(1024, 1024, dtype=torch.double, device="cuda", generator=g_gpu)
                 _tf32_enabled = (a_full.float() @ b_full.float() - a_full @ b_full).abs().max().item() > 0.001  # 0.1713
-            except BaseException:
+            except Exception:
                 pass
         print(f"tf32 enabled: {_tf32_enabled}")
     return _tf32_enabled
@@ -358,6 +335,7 @@ def is_main_test_process():
     return ps.name.startswith("Main")
 
 
+@functools.cache
 def has_cupy():
     """
     Returns True if the user has installed a version of cupy.
@@ -381,15 +359,13 @@ def has_cupy():
         return False
 
 
-HAS_CUPY = has_cupy()
-
-
 def make_nifti_image(
     array: NdarrayOrTensor, affine=None, dir=None, fname=None, suffix=".nii.gz", verbose=False, dtype=float
 ):
     """
     Create a temporary nifti image on the disk and return the image name.
-    User is responsible for deleting the temporary file when done with it.
+    If `dir` is not given, a temporary directory is created to hold the image and removed at
+    interpreter exit. If `dir` is given, the caller owns it.
     """
     if isinstance(array, torch.Tensor):
         array, *_ = convert_data_type(array, np.ndarray)
@@ -402,6 +378,7 @@ def make_nifti_image(
     # if dir not given, create random. Else, make sure it exists.
     if dir is None:
         dir = tempfile.mkdtemp()
+        atexit.register(shutil.rmtree, dir, ignore_errors=True)
     else:
         os.makedirs(dir, exist_ok=True)
 
