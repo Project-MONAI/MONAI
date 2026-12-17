@@ -51,8 +51,20 @@ TEST_CASE_13 = [{"threshold": 100, "invert": True}, IMAGE1, np.logical_not(MASK)
 TEST_CASE_14 = [{}, IMAGE3D, MASK3D]
 TEST_CASE_15 = [{"hsv_threshold": {"S": 0.1}}, IMAGE3D, MASK3D]
 
+ZERO_HSV_IMAGE = np.array([[[255, 128]], [[0, 128]], [[0, 128]]], dtype=np.uint8)
+ZERO_HSV_MASK = np.array([[[1, 0]]], dtype=np.uint8)
+
+TEST_CASE_16 = [{"threshold": None, "hsv_threshold": {"S": 0}}, ZERO_HSV_IMAGE, ZERO_HSV_MASK]
+TEST_CASE_17 = [{"threshold": None, "hsv_threshold": {"S": 0.0}}, ZERO_HSV_IMAGE, ZERO_HSV_MASK]
+TEST_CASE_18 = [{"threshold": None, "hsv_threshold": {"S": lambda _: 0.0}}, ZERO_HSV_IMAGE, ZERO_HSV_MASK]
+TEST_CASE_19 = [{"threshold": None, "hsv_threshold": {"S": lambda _: np.float32(0)}}, ZERO_HSV_IMAGE, ZERO_HSV_MASK]
+TEST_CASE_20 = [{"threshold": None, "hsv_threshold": 0}, ZERO_HSV_IMAGE, np.ones_like(ZERO_HSV_MASK)]
+TEST_CASE_21 = [{"threshold": None, "hsv_threshold": {"S": lambda _: np.array(0.0)}}, ZERO_HSV_IMAGE, ZERO_HSV_MASK]
+TEST_CASE_22 = [{"threshold": None, "hsv_threshold": {"S": lambda _: np.array([0.5])}}, ZERO_HSV_IMAGE, ZERO_HSV_MASK]
+
 TEST_CASE_ERROR_1 = [{"threshold": None}, IMAGE1]
 TEST_CASE_ERROR_2 = [{"threshold": {"K": 1}}, IMAGE1]
+TEST_CASE_ERROR_3 = [{"threshold": None, "hsv_threshold": {"S": lambda _: np.array([0.2, 0.8])}}, ZERO_HSV_IMAGE]
 
 TESTS = []
 for p in TEST_NDARRAYS:
@@ -72,11 +84,19 @@ for p in TEST_NDARRAYS:
     TESTS.append([p, *TEST_CASE_13])
     TESTS.append([p, *TEST_CASE_14])
     TESTS.append([p, *TEST_CASE_15])
+    TESTS.append([p, *TEST_CASE_16])
+    TESTS.append([p, *TEST_CASE_17])
+    TESTS.append([p, *TEST_CASE_18])
+    TESTS.append([p, *TEST_CASE_19])
+    TESTS.append([p, *TEST_CASE_20])
+    TESTS.append([p, *TEST_CASE_21])
+    TESTS.append([p, *TEST_CASE_22])
 
 TESTS_ERROR = []
 for p in TEST_NDARRAYS:
     TESTS_ERROR.append([p, *TEST_CASE_ERROR_1])
     TESTS_ERROR.append([p, *TEST_CASE_ERROR_2])
+    TESTS_ERROR.append([p, *TEST_CASE_ERROR_3])
 
 
 @unittest.skipUnless(has_skimage, "Requires sci-kit image")

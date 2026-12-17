@@ -2889,7 +2889,9 @@ class ForegroundMask(Transform):
             hsv_foreground = np.zeros_like(img_rgb[:1])
             for img, mode in zip(img_hsv, "HSV"):
                 threshold = self._get_threshold(img, mode)
-                if threshold:
+                if isinstance(threshold, np.ndarray) and threshold.size != 1:
+                    raise ValueError("Expected a single HSV threshold per channel.")
+                if threshold is not None:
                     hsv_foreground = np.logical_or(hsv_foreground, img > threshold)
             foregrounds.append(hsv_foreground)
 
