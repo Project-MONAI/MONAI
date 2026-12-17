@@ -38,7 +38,8 @@ from monai.transforms import (
     Zoomd,
 )
 from monai.transforms.lazy.functional import apply_pending
-from monai.transforms.lazy.utils import kwargs_from_pending, resample, resolve_lazy_modes
+from monai.transforms.lazy.utils import kwargs_from_pending, resample
+from monai.transforms.utils import resolves_modes
 from monai.utils import GridSampleMode, LazyAttr, ModeMappingMatch, TraceKeys
 from tests.test_utils import assert_allclose
 
@@ -137,33 +138,35 @@ class TestLazyInterpMode(unittest.TestCase):
 
     @parameterized.expand(
         [
-            ("nearest", "border", False, 3, "nearest", "border", "exact", "exact"),
-            (GridSampleMode.NEAREST, "nearest", False, 3, "nearest", "border", "exact", "exact"),
-            ("nearest", None, True, 3, "nearest", None, "inexact", "exact"),
-            ("nearest-exact", None, True, 3, "nearest", None, "inexact", "exact"),
-            ("trilinear", "zeros", True, 3, "bilinear", "zeros", "exact", "exact"),
-            ("bicubic", None, True, 3, None, None, "unsupported", "exact"),
-            ("bicubic", None, True, 2, "bicubic", None, "exact", "exact"),
-            ("area", None, True, 3, None, None, "unsupported", "exact"),
-            (np.int64(0), "border", False, 3, 0, "nearest", "exact", "exact"),
-            (3, "reflection", False, 3, 3, "reflect", "exact", "inexact"),
-            (1, "mirror", False, 3, 1, "mirror", "exact", "exact"),
-            ("bilinear", "wrap", False, 3, "bilinear", "reflection", "exact", "inexact"),
-            ("bilinear", "mirror", False, 3, "bilinear", None, "exact", "unsupported"),
-            ("bilinear", "mean", True, 3, "bilinear", None, "exact", "unsupported"),
-            ("bilinear", "edge", True, 3, "bilinear", "border", "exact", "exact"),
-            (None, None, False, 3, None, None, "exact", "exact"),
-            (True, None, False, 3, None, None, "unsupported", "exact"),
-            (6, None, False, 3, None, None, "unsupported", "exact"),
+            ("nearest", "border", 3, "nearest", "border", "exact", "exact"),
+            (GridSampleMode.NEAREST, "nearest", 3, "nearest", "border", "exact", "exact"),
+            ("nearest-exact", None, 3, "nearest-exact", None, "inexact", "exact"),
+            ("trilinear", "zeros", 3, "bilinear", "zeros", "exact", "exact"),
+            ("bicubic", None, 3, None, None, "unsupported", "exact"),
+            ("bicubic", None, 2, "bicubic", None, "exact", "exact"),
+            ("area", None, 3, None, None, "unsupported", "exact"),
+            (np.int64(0), "border", 3, 0, "nearest", "exact", "exact"),
+            (3, "reflection", 3, 3, "reflect", "exact", "inexact"),
+            (1, "mirror", 3, 1, "mirror", "exact", "exact"),
+            ("bilinear", "wrap", 3, "bilinear", "reflection", "exact", "inexact"),
+            ("bilinear", "mirror", 3, "bilinear", None, "exact", "unsupported"),
+            ("bilinear", "mean", 3, "bilinear", None, "exact", "unsupported"),
+            ("bilinear", "edge", 3, "bilinear", "border", "exact", "exact"),
+            (None, None, 3, None, None, "exact", "exact"),
+            (True, None, 3, None, None, "unsupported", "exact"),
+            (6, None, 3, None, None, "unsupported", "exact"),
         ]
     )
-    def test_mode_mapping_matches(
-        self, mode, padding, is_interpolate, ndim, mapped, mapped_pad, interp_match, pad_match
-    ):
+    def test_mode_mapping_matches(self, mode, padding, ndim, mapped, mapped_pad, interp_match, pad_match):
+        _, m, p, _, im, pm = resolves_modes(mode, padding, backend=None, return_match=True, spatial_ndim=ndim)
         self.assertEqual(
-            resolve_lazy_modes(mode, padding, spatial_ndim=ndim, is_interpolate=is_interpolate),
-            (mapped, mapped_pad, ModeMappingMatch(interp_match), ModeMappingMatch(pad_match)),
+            (m, p, im, pm), (mapped, mapped_pad, ModeMappingMatch(interp_match), ModeMappingMatch(pad_match))
         )
+        self.assertEqual(len(resolves_modes("nearest", "border")), 4)  # default return is unchanged
+
+    def test_interpolate_nearest_warns(self):
+        with self.assertWarnsRegex(UserWarning, "mode='nearest'.*inexactly"):
+            kwargs_from_pending({TraceKeys.EXTRA_INFO: {"mode": "nearest", "new_dim": 3}})
 
     def test_inexact_padding_warns(self):
         with self.assertWarnsRegex(UserWarning, "padding_mode=.*wrap.*inexactly"):

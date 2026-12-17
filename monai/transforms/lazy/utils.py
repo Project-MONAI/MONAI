@@ -12,7 +12,6 @@
 from __future__ import annotations
 
 import warnings
-from enum import Enum
 
 import numpy as np
 import torch
@@ -23,20 +22,16 @@ from monai.data.utils import AFFINE_TOL
 from monai.transforms.utils_pytorch_numpy_unification import allclose
 from monai.utils import (
     GridSampleMode,
-    GridSamplePadMode,
     InterpolateMode,
     LazyAttr,
     ModeMappingMatch,
-    NdimageMode,
-    SplineMode,
     TraceKeys,
-    TransformBackends,
     convert_to_numpy,
     convert_to_tensor,
     look_up_option,
 )
 
-__all__ = ["resample", "combine_transforms", "resolve_lazy_modes"]
+__all__ = ["resample", "combine_transforms"]
 
 
 class Affine:
@@ -101,87 +96,6 @@ def affine_from_pending(pending_item):
     if isinstance(pending_item, dict):
         return pending_item[LazyAttr.AFFINE]
     return pending_item
-
-
-def resolve_lazy_modes(
-    mode: str | int | None, padding_mode: str | None, *, spatial_ndim: int = 3, is_interpolate: bool = False
-) -> tuple[str | int | None, str | None, ModeMappingMatch, ModeMappingMatch]:
-    """
-    Resolve modes for lazy grid/spline resampling and report the fidelity of each mapping.
-
-    Uses :py:func:`monai.transforms.utils.resolves_modes` for backend mappings without changing its return
-    contract. ``EXACT`` describes the mode mapping, not equality between fused and sequential resampling.
-    ``None`` denotes an unspecified mode and is an exact, unconstrained mapping. An unsupported mode also
-    resolves to ``None``, but is distinguished by its ``UNSUPPORTED`` match level; callers must not use a default.
-
-    Args:
-        mode: interpolation mode or spline order.
-        padding_mode: boundary extension mode.
-        spatial_ndim: spatial rank, used to reject grid-sample bicubic interpolation in 3D.
-        is_interpolate: whether the source operation uses ``torch.nn.functional.interpolate`` (resize/zoom).
-            Its nearest modes differ from grid sampling in coordinate conventions or tie breaking.
-
-    Returns:
-        A fixed four-tuple: mapped interpolation mode, mapped padding mode, interpolation match, padding match.
-    """
-    from monai.transforms.utils import resolves_modes
-
-    mode = mode.value if isinstance(mode, Enum) else mode
-    padding_mode = padding_mode.value if isinstance(padding_mode, Enum) else padding_mode
-    exact, inexact, unsupported = ModeMappingMatch.EXACT, ModeMappingMatch.INEXACT, ModeMappingMatch.UNSUPPORTED
-    interp_match, padding_match = exact, exact
-    spline = look_up_option(str(mode), SplineMode, default=None)
-    if isinstance(mode, bool) or (
-        mode is not None and spline is None and (not isinstance(mode, str) or mode not in set(InterpolateMode))
-    ):
-        interp_match = unsupported
-    elif mode == InterpolateMode.AREA or (mode == InterpolateMode.BICUBIC and spatial_ndim != 2):
-        interp_match = unsupported
-    elif mode == InterpolateMode.NEAREST_EXACT or (is_interpolate and mode == InterpolateMode.NEAREST):
-        interp_match = inexact
-
-    backend = TransformBackends.NUMPY if spline is not None else TransformBackends.TORCH
-    source_padding = padding_mode
-    if padding_mode in ("edge", "replicate"):
-        padding_mode = NdimageMode.NEAREST
-    valid_padding = {*GridSamplePadMode, *NdimageMode}
-    if padding_mode is not None and (not isinstance(padding_mode, str) or padding_mode not in valid_padding):
-        padding_match = unsupported
-    elif backend == TransformBackends.TORCH:
-        if padding_mode == NdimageMode.MIRROR:
-            padding_match = unsupported
-        elif padding_mode in (
-            NdimageMode.CONSTANT,
-            NdimageMode.REFLECT,
-            NdimageMode.GRID_MIRROR,
-            NdimageMode.WRAP,
-            NdimageMode.GRID_WRAP,
-        ):
-            padding_match = inexact
-    elif padding_mode in (GridSamplePadMode.ZEROS, GridSamplePadMode.REFLECTION):
-        padding_match = inexact
-
-    mode_to_resolve = mode
-    if spline is not None:
-        mode_to_resolve = int(spline)
-    elif mode is None or interp_match == unsupported:
-        mode_to_resolve = "nearest"
-    _, mapped_mode, mapped_padding, _ = resolves_modes(
-        mode_to_resolve,
-        padding_mode if padding_match != unsupported and padding_mode is not None else "zeros",
-        backend=backend,
-    )
-    if backend == TransformBackends.TORCH:
-        if mapped_mode == InterpolateMode.NEAREST_EXACT:
-            mapped_mode = GridSampleMode.NEAREST
-        elif str(mapped_mode).endswith("linear"):
-            mapped_mode = GridSampleMode.BILINEAR
-    return (
-        None if mode is None or interp_match == unsupported else mapped_mode,
-        None if source_padding is None or padding_match == unsupported else mapped_padding,
-        interp_match,
-        padding_match,
-    )
 
 
 def extra_info_from_pending(pending_item):
@@ -249,12 +163,20 @@ def kwargs_from_pending(pending_item, overrides: dict | None = None):
         pending_item.get(LazyAttr.INTERP_MODE) is None and "mode" not in overrides
     )
     interp_mode, padding_mode = overrides.get("mode", interp_mode), overrides.get("padding_mode", padding_mode)
-    mapped_mode, mapped_padding, interp_match, padding_match = resolve_lazy_modes(
+    from monai.transforms.utils import resolves_modes  # avoid a circular import through Compose
+
+    _, mapped_mode, mapped_padding, _, interp_match, padding_match = resolves_modes(
         interp_mode,
         padding_mode,
+        backend=None,
+        return_match=True,
         spatial_ndim=len(pending_item.get(LazyAttr.SHAPE, (0, 0, 0))),
-        is_interpolate=is_interpolate,
     )
+    if mapped_mode == InterpolateMode.NEAREST_EXACT:  # grid sampling has no nearest-exact (flagged INEXACT)
+        mapped_mode = GridSampleMode.NEAREST
+    elif is_interpolate and mapped_mode == GridSampleMode.NEAREST and interp_match == ModeMappingMatch.EXACT:
+        # torch interpolate's nearest uses a different sampling convention than grid sampling
+        interp_match = ModeMappingMatch.INEXACT
     for name, source, mapped, match in (
         ("mode", interp_mode, mapped_mode, interp_match),
         ("padding_mode", padding_mode, mapped_padding, padding_match),

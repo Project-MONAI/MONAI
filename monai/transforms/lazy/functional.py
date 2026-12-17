@@ -28,7 +28,6 @@ from monai.transforms.lazy.utils import (
     is_compatible_apply_kwargs,
     kwargs_from_pending,
     resample,
-    resolve_lazy_modes,
 )
 from monai.transforms.traits import LazyTrait
 from monai.transforms.transform import MapTransform
@@ -43,6 +42,7 @@ def _is_lazy_resampling_supported(transform, data, overrides: dict | None = None
     """Check interpolate-based transforms before their original execution parameters are lost in a pending record."""
     from monai.transforms.spatial.array import RandZoom, Resize, Zoom
     from monai.transforms.spatial.dictionary import RandZoomd, Resized, Zoomd
+    from monai.transforms.utils import resolves_modes
 
     if not isinstance(transform, (Resize, Resized, Zoom, Zoomd, RandZoom, RandZoomd)):
         return True
@@ -62,11 +62,12 @@ def _is_lazy_resampling_supported(transform, data, overrides: dict | None = None
         parameters = [(data, transform.mode, getattr(transform, "padding_mode", None), overrides)]
     for image, mode, padding_mode, override in parameters:
         spatial_shape = image.peek_pending_shape() if isinstance(image, MetaTensor) else image.shape[1:]
-        _, _, interp_match, padding_match = resolve_lazy_modes(
+        *_, interp_match, padding_match = resolves_modes(
             override.get("mode", mode),
             override.get("padding_mode", padding_mode),
+            backend=None,
+            return_match=True,
             spatial_ndim=len(spatial_shape),
-            is_interpolate="mode" not in override,
         )
         if ModeMappingMatch.UNSUPPORTED in (interp_match, padding_match):
             warnings.warn(
