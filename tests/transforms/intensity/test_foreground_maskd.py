@@ -59,6 +59,25 @@ TEST_CASE_13 = [{"keys": "image", "threshold": 100, "invert": True}, {"image": I
 TEST_CASE_14 = [{"keys": "image"}, {"image": IMAGE3D}, MASK3D]
 TEST_CASE_15 = [{"keys": "image", "hsv_threshold": {"S": 0.1}}, {"image": IMAGE3D}, MASK3D]
 
+ZERO_HSV_IMAGE = np.array([[[255, 128]], [[0, 128]], [[0, 128]]], dtype=np.uint8)
+ZERO_HSV_MASK = np.array([[[1, 0]]], dtype=np.uint8)
+
+TEST_CASE_16 = [
+    {"keys": "image", "threshold": None, "hsv_threshold": {"S": 0}},
+    {"image": ZERO_HSV_IMAGE},
+    ZERO_HSV_MASK,
+]
+TEST_CASE_17 = [
+    {"keys": "image", "threshold": None, "hsv_threshold": {"S": 0.0}},
+    {"image": ZERO_HSV_IMAGE},
+    ZERO_HSV_MASK,
+]
+TEST_CASE_18 = [
+    {"keys": "image", "threshold": None, "hsv_threshold": {"S": lambda _: 0.0}},
+    {"image": ZERO_HSV_IMAGE},
+    ZERO_HSV_MASK,
+]
+
 TEST_CASE_ERROR_1 = [{"keys": "image", "threshold": None}, {"image": IMAGE1}]
 TEST_CASE_ERROR_2 = [{"keys": "image", "threshold": {"K": 1}}, {"image": IMAGE1}]
 
@@ -80,6 +99,9 @@ for p in TEST_NDARRAYS:
     TESTS.append([p, *TEST_CASE_13])
     TESTS.append([p, *TEST_CASE_14])
     TESTS.append([p, *TEST_CASE_15])
+    TESTS.append([p, *TEST_CASE_16])
+    TESTS.append([p, *TEST_CASE_17])
+    TESTS.append([p, *TEST_CASE_18])
 
 TESTS_ERROR = []
 for p in TEST_NDARRAYS:
@@ -91,12 +113,14 @@ for p in TEST_NDARRAYS:
 class TestForegroundMaskd(unittest.TestCase):
     @parameterized.expand(TESTS)
     def test_foreground_mask(self, in_type, arguments, data_dict, mask):
+        data_dict = data_dict.copy()
         data_dict[arguments["keys"]] = in_type(data_dict[arguments["keys"]])
         result = ForegroundMaskd(**arguments)(data_dict)[arguments["keys"]]
         assert_allclose(result, mask, type_test=False)
 
     @parameterized.expand(TESTS_ERROR)
     def test_foreground_mask_error(self, in_type, arguments, data_dict):
+        data_dict = data_dict.copy()
         data_dict[arguments["keys"]] = in_type(data_dict[arguments["keys"]])
         with self.assertRaises(ValueError):
             ForegroundMaskd(**arguments)(data_dict)[arguments["keys"]]
