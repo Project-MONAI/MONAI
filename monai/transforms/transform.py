@@ -88,8 +88,14 @@ def _apply_transform(
     Returns:
         ReturnType: The return type of `transform`.
     """
-    from monai.transforms.lazy.functional import apply_pending_transforms_in_order
+    from monai.transforms.lazy.functional import _is_lazy_resampling_supported, apply_pending_transforms_in_order
 
+    if (
+        isinstance(transform, LazyTrait)
+        and (transform.lazy if lazy is None else lazy)
+        and not _is_lazy_resampling_supported(transform, data, overrides)
+    ):
+        lazy = False
     data = apply_pending_transforms_in_order(transform, data, lazy, overrides, logger_name)
 
     if isinstance(data, tuple) and unpack_parameters:

@@ -414,7 +414,14 @@ class TestComposeExecute(unittest.TestCase):
 TEST_COMPOSE_EXECUTE_LOGGING_TEST_CASES = [
     [
         None,
-        (mt.Flip(0), mt.Spacing((1.2, 1.2)), mt.Flip(1), mt.Rotate90(1), mt.Zoom(0.8), mt.NormalizeIntensity()),
+        (
+            mt.Flip(0),
+            mt.Spacing((1.2, 1.2)),
+            mt.Flip(1),
+            mt.Rotate90(1),
+            mt.Zoom(0.8, mode="bilinear"),
+            mt.NormalizeIntensity(),
+        ),
         False,
         (
             "INFO - Apply pending transforms - lazy: False, pending: 0, "
@@ -438,7 +445,7 @@ TEST_COMPOSE_EXECUTE_LOGGING_TEST_CASES = [
             mt.Spacing((1.2, 1.2), lazy=True),
             mt.Flip(1, lazy=True),
             mt.Rotate90(1),
-            mt.Zoom(0.8, lazy=True),
+            mt.Zoom(0.8, mode="bilinear", lazy=True),
             mt.NormalizeIntensity(),
         ),
         None,
@@ -461,7 +468,14 @@ TEST_COMPOSE_EXECUTE_LOGGING_TEST_CASES = [
     ],
     [
         None,
-        (mt.Flip(0), mt.Spacing((1.2, 1.2)), mt.Flip(1), mt.Rotate90(1), mt.Zoom(0.8), mt.NormalizeIntensity()),
+        (
+            mt.Flip(0),
+            mt.Spacing((1.2, 1.2)),
+            mt.Flip(1),
+            mt.Rotate90(1),
+            mt.Zoom(0.8, mode="bilinear"),
+            mt.NormalizeIntensity(),
+        ),
         True,
         (
             "INFO - Accumulate pending transforms - lazy: True, pending: 0, "
@@ -512,7 +526,7 @@ TEST_COMPOSE_EXECUTE_LOGGING_TEST_CASES = [
         (
             mt.Flipd(keys="a", spatial_axis=0),
             mt.Rotate90d(keys="b", k=1, allow_missing_keys=True),
-            mt.Zoomd(keys=("a", "b"), zoom=0.8, allow_missing_keys=True),
+            mt.Zoomd(keys=("a", "b"), zoom=0.8, mode="bilinear", allow_missing_keys=True),
             mt.Spacingd(keys="a", pixdim=1.2),
         ),
         True,
@@ -539,7 +553,7 @@ TEST_COMPOSE_EXECUTE_LOGGING_TEST_CASES = [
             mt.Flip(1),
             mt.ApplyPending(),
             mt.Rotate90(1),
-            mt.Zoom(0.8),
+            mt.Zoom(0.8, mode="bilinear"),
             mt.NormalizeIntensity(),
         ),
         False,
@@ -568,7 +582,7 @@ TEST_COMPOSE_EXECUTE_LOGGING_TEST_CASES = [
             mt.Flip(1),
             mt.ApplyPending(),
             mt.Rotate90(1),
-            mt.Zoom(0.8),
+            mt.Zoom(0.8, mode="bilinear"),
             mt.NormalizeIntensity(),
         ),
         True,
@@ -597,7 +611,7 @@ TEST_COMPOSE_EXECUTE_LOGGING_TEST_CASES = [
             mt.Flipd(keys="a", spatial_axis=0),
             mt.Rotate90d(keys="b", k=1, allow_missing_keys=True),
             mt.ApplyPendingd(keys=("a", "b")),
-            mt.Zoomd(keys=("a", "b"), zoom=0.8, allow_missing_keys=True),
+            mt.Zoomd(keys=("a", "b"), zoom=0.8, mode="bilinear", allow_missing_keys=True),
             mt.Spacingd(keys="a", pixdim=1.2),
         ),
         True,

@@ -48,6 +48,7 @@ from .enums import (
     MetaKeys,
     Method,
     MetricReduction,
+    ModeMappingMatch,
     NdimageMode,
     NumpyPadMode,
     OrderingTransformations,

@@ -20,7 +20,16 @@ import monai
 from monai.config import NdarrayOrTensor
 from monai.data.utils import AFFINE_TOL
 from monai.transforms.utils_pytorch_numpy_unification import allclose
-from monai.utils import LazyAttr, TraceKeys, convert_to_numpy, convert_to_tensor, look_up_option
+from monai.utils import (
+    GridSampleMode,
+    InterpolateMode,
+    LazyAttr,
+    ModeMappingMatch,
+    TraceKeys,
+    convert_to_numpy,
+    convert_to_tensor,
+    look_up_option,
+)
 
 __all__ = ["resample", "combine_transforms"]
 
@@ -89,25 +98,107 @@ def affine_from_pending(pending_item):
     return pending_item
 
 
-def kwargs_from_pending(pending_item):
+def extra_info_from_pending(pending_item):
+    """
+    Get the ``extra_info`` recorded by the spatial transform that created a pending transform item.
+
+    Random dictionary transforms (e.g. :py:class:`monai.transforms.RandAffined`) replace the pending item pushed
+    by the array transform they wrap with their own record, storing the wrapped record as their ``extra_info``
+    (see ``TraceableTransform.push_transform`` with ``replace=True``). In that case the ``extra_info`` of the
+    wrapped record, which holds e.g. the ``mode`` requested by the user, is returned.
+
+    Args:
+        pending_item: a pending operation, typically a dict pushed by a lazy transform.
+
+    Returns:
+        The ``extra_info`` dict of the innermost transform record, or an empty dict if there is none.
+    """
+    extra_info = pending_item.get(TraceKeys.EXTRA_INFO) if isinstance(pending_item, dict) else None
+    while (
+        isinstance(extra_info, dict)
+        and TraceKeys.CLASS_NAME in extra_info
+        and isinstance(extra_info.get(TraceKeys.EXTRA_INFO), dict)
+    ):
+        extra_info = extra_info[TraceKeys.EXTRA_INFO]
+    return extra_info if isinstance(extra_info, dict) else {}
+
+
+def kwargs_from_pending(pending_item, overrides: dict | None = None):
     """Extract kwargs from a pending transform item.
 
     When ``pending_item`` is a dict, ``align_corners`` is also extracted from its ``extra_info`` entry
     (if present and boolean) so the lazy pipeline preserves the original transform's alignment.
+    Likewise, if the interpolation/padding modes are not set explicitly on the pending item, the ``mode``
+    and ``padding_mode`` recorded in ``extra_info`` by the spatial transform (e.g. ``Spacing(mode="nearest")``)
+    are used, so that lazy resampling honours the mode requested by the user.
+    ``extra_info`` is read with :py:func:`extra_info_from_pending`, so the values recorded by an array transform
+    wrapped by a random dictionary transform (e.g. ``RandAffined(mode="nearest")``) are also used.
+
+    Args:
+        pending_item: a pending operation, typically a dict pushed by a lazy transform (see
+            :py:meth:`monai.data.MetaTensor.push_pending_operation`). Non-dict items (e.g. a bare affine
+            matrix) carry no kwargs.
+        overrides: optional resampling overrides, applied before mapping and checking modes.
+
+    Returns:
+        A dict of resampling kwargs keyed by :py:class:`monai.utils.LazyAttr` values. For a dict
+        ``pending_item`` it always contains ``LazyAttr.INTERP_MODE`` and ``LazyAttr.PADDING_MODE`` (``None`` if
+        unset), plus ``LazyAttr.SHAPE``, ``LazyAttr.DTYPE`` and ``LazyAttr.ALIGN_CORNERS`` when
+        available. An empty dict is returned for non-dict items.
+
+    Raises:
+        NotImplementedError: a recorded resampling mode cannot be represented by the lazy resampler.
     """
     if not isinstance(pending_item, dict):
         return {}
-    ret = {
-        LazyAttr.INTERP_MODE: pending_item.get(LazyAttr.INTERP_MODE, None),  # interpolation mode
-        LazyAttr.PADDING_MODE: pending_item.get(LazyAttr.PADDING_MODE, None),  # padding mode
-    }
+    overrides = overrides or {}
+    extra_info = extra_info_from_pending(pending_item)
+    interp_mode = pending_item.get(LazyAttr.INTERP_MODE, None)
+    if interp_mode is None:
+        interp_mode = None if "padded" in extra_info else extra_info.get("mode")
+    padding_mode = pending_item.get(LazyAttr.PADDING_MODE, None)
+    if padding_mode is None:
+        padding_mode = extra_info.get("padding_mode")
+    is_interpolate = ("new_dim" in extra_info or "do_padcrop" in extra_info) and (
+        pending_item.get(LazyAttr.INTERP_MODE) is None and "mode" not in overrides
+    )
+    interp_mode, padding_mode = overrides.get("mode", interp_mode), overrides.get("padding_mode", padding_mode)
+    from monai.transforms.utils import resolves_modes  # avoid a circular import through Compose
+
+    _, mapped_mode, mapped_padding, _, interp_match, padding_match = resolves_modes(
+        interp_mode,
+        padding_mode,
+        backend=None,
+        return_match=True,
+        spatial_ndim=len(pending_item.get(LazyAttr.SHAPE, (0, 0, 0))),
+    )
+    if mapped_mode == InterpolateMode.NEAREST_EXACT:  # grid sampling has no nearest-exact (flagged INEXACT)
+        mapped_mode = GridSampleMode.NEAREST
+    elif is_interpolate and mapped_mode == GridSampleMode.NEAREST and interp_match == ModeMappingMatch.EXACT:
+        # torch interpolate's nearest uses a different sampling convention than grid sampling
+        interp_match = ModeMappingMatch.INEXACT
+    for name, source, mapped, match in (
+        ("mode", interp_mode, mapped_mode, interp_match),
+        ("padding_mode", padding_mode, mapped_padding, padding_match),
+    ):
+        if match == ModeMappingMatch.UNSUPPORTED:
+            raise NotImplementedError(
+                f"Lazy resampling does not support {name}={source!r}. "
+                "Run this operation eagerly (Compose handles unsupported resize/zoom modes automatically)."
+            )
+        if match == ModeMappingMatch.INEXACT:
+            warnings.warn(
+                f"Lazy resampling maps {name}={source!r} to {mapped!r} inexactly; results may differ from eager execution.",
+                stacklevel=2,
+            )
+    interp_mode, padding_mode = mapped_mode, mapped_padding
+    ret = {LazyAttr.INTERP_MODE: interp_mode, LazyAttr.PADDING_MODE: padding_mode}
     if LazyAttr.SHAPE in pending_item:
         ret[LazyAttr.SHAPE] = pending_item[LazyAttr.SHAPE]
     if LazyAttr.DTYPE in pending_item:
         ret[LazyAttr.DTYPE] = pending_item[LazyAttr.DTYPE]
     # Extract align_corners from extra_info if available
-    extra_info = pending_item.get(TraceKeys.EXTRA_INFO)
-    if isinstance(extra_info, dict) and "align_corners" in extra_info:
+    if "align_corners" in extra_info:
         align_corners_val = extra_info["align_corners"]
         if isinstance(align_corners_val, bool):
             ret[LazyAttr.ALIGN_CORNERS] = align_corners_val
@@ -116,7 +207,10 @@ def kwargs_from_pending(pending_item):
 
 def is_compatible_apply_kwargs(kwargs_1, kwargs_2):
     """Check if two sets of kwargs are compatible (to be combined in `apply`)."""
-    return True
+    return all(
+        kwargs_1.get(k) is None or kwargs_2.get(k) is None or kwargs_1[k] == kwargs_2[k]
+        for k in (LazyAttr.INTERP_MODE, LazyAttr.PADDING_MODE, LazyAttr.ALIGN_CORNERS, LazyAttr.DTYPE)
+    )
 
 
 def requires_interp(matrix, atol=AFFINE_TOL):

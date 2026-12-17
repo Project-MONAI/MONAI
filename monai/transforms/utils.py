@@ -18,7 +18,7 @@ from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from functools import lru_cache, wraps
 from inspect import getmembers, isclass
-from typing import Any
+from typing import Any, Literal, overload
 
 import numpy as np
 import torch
@@ -51,6 +51,7 @@ from monai.utils import (
     GridSampleMode,
     GridSamplePadMode,
     InterpolateMode,
+    ModeMappingMatch,
     NdimageMode,
     NumpyPadMode,
     PostFix,
@@ -2446,9 +2447,50 @@ def _to_torch_resample_padding_mode(m):
     return look_up_option(str(m), list(_mapping) + list(GridSamplePadMode))
 
 
+def _mode_mapping_match(mode, to_backend, inexact=(), unsupported=()) -> ModeMappingMatch:
+    """Classify how faithfully ``to_backend`` maps ``mode`` for grid/spline resampling (``None`` is unspecified)."""
+    if mode is None:
+        return ModeMappingMatch.EXACT
+    try:
+        to_backend(mode)
+    except ValueError:
+        return ModeMappingMatch.UNSUPPORTED
+    if str(mode) in unsupported:
+        return ModeMappingMatch.UNSUPPORTED
+    return ModeMappingMatch.INEXACT if str(mode) in inexact else ModeMappingMatch.EXACT
+
+
+@overload
+def resolves_modes(
+    interp_mode: Any = ...,
+    padding_mode: Any = ...,
+    backend: Any = ...,
+    return_match: Literal[False] = ...,
+    spatial_ndim: int | None = ...,
+    **kwargs,
+) -> tuple[Any, Any, Any, dict]: ...
+
+
+@overload
+def resolves_modes(
+    interp_mode: Any = ...,
+    padding_mode: Any = ...,
+    backend: Any = ...,
+    *,
+    return_match: Literal[True],
+    spatial_ndim: int | None = ...,
+    **kwargs,
+) -> tuple[Any, Any, Any, dict, ModeMappingMatch, ModeMappingMatch]: ...
+
+
 @lru_cache(None)
 def resolves_modes(
-    interp_mode: str | None = "constant", padding_mode="zeros", backend=TransformBackends.TORCH, **kwargs
+    interp_mode: str | None = "constant",
+    padding_mode="zeros",
+    backend=TransformBackends.TORCH,
+    return_match: bool = False,
+    spatial_ndim: int | None = None,
+    **kwargs,
 ):
     """
     Automatically adjust the resampling interpolation mode and padding mode,
@@ -2458,19 +2500,63 @@ def resolves_modes(
 
     Args:
         interp_mode: interpolation mode.
-        padding_mode: padding mode.
+        padding_mode: padding mode. ``"edge"`` and ``"replicate"`` are treated as ``"nearest"`` (ndimage).
         backend: optional backend of `TransformBackends`. If None, the backend will be decided from `interp_mode`.
+        return_match: if True, additionally return how faithfully grid/spline resampling
+            (:py:class:`monai.transforms.Resample`, also used by lazy resampling) reproduces each requested mode,
+            as two :py:class:`monai.utils.ModeMappingMatch` values. In this case, ``None`` denotes an unspecified
+            mode (``EXACT``, resolved to ``None``), and an ``UNSUPPORTED`` mode resolves to ``None`` instead of
+            raising. ``EXACT`` describes the mode mapping, not equality between fused and sequential resampling.
+        spatial_ndim: spatial rank of the data, used with ``return_match`` to flag grid-sample ``bicubic``
+            (2D only) as unsupported.
         kwargs: additional keyword arguments. currently support ``torch_interpolate_spatial_nd``, to provide
             additional information to determine ``linear``, ``bilinear`` and ``trilinear``;
             ``use_compiled`` to use MONAI's precompiled backend (pytorch c++ extensions), default to ``False``.
+
+    Returns:
+        ``(backend, interp_mode, padding_mode, kwargs)``, followed by the interpolation and padding
+        ``ModeMappingMatch`` when ``return_match`` is True.
     """
-    _interp_mode, _padding_mode, _kwargs = None, None, (kwargs or {}).copy()
+    if str(padding_mode) in ("edge", "replicate"):  # numpy/torch pad names for ndimage "nearest"
+        padding_mode = NdimageMode.NEAREST
     if backend is None:  # infer backend
         backend = (
             TransformBackends.NUMPY
             if look_up_option(str(interp_mode), SplineMode, default=None) is not None
             else TransformBackends.TORCH
         )
+    if return_match:
+        if backend == TransformBackends.NUMPY:
+            interp_match = _mode_mapping_match(interp_mode, _to_numpy_resample_interp_mode)
+            padding_match = _mode_mapping_match(
+                padding_mode, _to_numpy_resample_padding_mode, inexact=("zeros", "reflection")
+            )
+        else:
+            interp_match = _mode_mapping_match(
+                interp_mode,
+                _to_torch_resample_interp_mode,
+                inexact=("nearest-exact",),
+                unsupported=("area",) if spatial_ndim in (None, 2) else ("area", "bicubic"),
+            )
+            padding_match = _mode_mapping_match(
+                padding_mode,
+                _to_torch_resample_padding_mode,
+                inexact=("constant", "reflect", "grid-mirror", "wrap", "grid-wrap"),
+            )
+        interp_ok = interp_mode is not None and interp_match != ModeMappingMatch.UNSUPPORTED
+        padding_ok = padding_mode is not None and padding_match != ModeMappingMatch.UNSUPPORTED
+        backend, _interp_mode, _padding_mode, _kwargs = resolves_modes(
+            interp_mode if interp_ok else "nearest", padding_mode if padding_ok else "zeros", backend, **kwargs
+        )
+        return (
+            backend,
+            _interp_mode if interp_ok else None,
+            _padding_mode if padding_ok else None,
+            _kwargs,
+            interp_match,
+            padding_match,
+        )
+    _interp_mode, _padding_mode, _kwargs = None, None, (kwargs or {}).copy()
     if backend == TransformBackends.NUMPY:
         _interp_mode = _to_numpy_resample_interp_mode(interp_mode)
         _padding_mode = _to_numpy_resample_padding_mode(padding_mode)
