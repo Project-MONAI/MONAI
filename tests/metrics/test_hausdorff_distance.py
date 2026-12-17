@@ -288,8 +288,20 @@ class TestHausdorffDistance(unittest.TestCase):
         np.testing.assert_allclose(result.cpu().numpy(), expected_value, atol=1e-4)
 
     def test_channel_dimensions(self):
-        with self.assertRaises(ValueError):
+        with self.assertRaises(
+            ValueError, msg="per_component requires matching 4D/5D binary tensors (B, 2, H, W) or (B, 2, D, H, W)."
+        ):
             HausdorffDistanceMetric(per_component=True)(torch.ones([3, 3, 144, 144]), torch.ones([3, 3, 144, 144]))
+
+    def test_less_than_3_dimensions(self):
+        with self.assertRaises(ValueError, msg="y_pred should have at least three dimensions."):
+            HausdorffDistanceMetric()(torch.ones([2, 2]), torch.ones([2, 2]))
+
+    def test_per_component_and_ignore_index(self):
+        with self.assertRaises(ValueError, msg="per_component and ignore_index cannot be used together."):
+            HausdorffDistanceMetric(per_component=True, ignore_index=0)(
+                torch.ones([3, 2, 144, 144]), torch.ones([3, 2, 144, 144])
+            )
 
     @parameterized.expand(TEST_CASES_EMPTY_PREDICTION)
     def test_empty_prediction_is_infinite(self, percentile):

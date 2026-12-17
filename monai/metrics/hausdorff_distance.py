@@ -128,6 +128,8 @@ class HausdorffDistanceMetric(CumulativeIterationMetric):
         if dims < 3:
             raise ValueError("y_pred should have at least three dimensions.")
         if self.per_component:
+            if self.ignore_index is not None:
+                raise ValueError("per_component and ignore_index cannot be used together.")
             same_rank = y_pred.ndim == y.ndim and y_pred.ndim in (4, 5)
             binary_channels = y_pred.shape[1] == 2 and y.shape[1] == 2
             same_shape = y_pred.shape == y.shape
@@ -253,9 +255,7 @@ def compute_hausdorff_distance(
             if pred_empty or label_empty:
                 hd[b, c] = 0.0 if (pred_empty and label_empty) else float("nan")
                 continue
-            cc_assignment = compute_voronoi_regions_fast(y[b, c].cpu().numpy())
-            if cc_assignment.device != y_pred[b, c].device:
-                cc_assignment = cc_assignment.to(y_pred[b, c].device)
+            cc_assignment = compute_voronoi_regions_fast(y[b, c].detach().cpu()).to(y_pred.device)
             component_scores = []
             for cc_id in torch.unique(cc_assignment.view(-1)):
                 cc_mask = cc_assignment == cc_id
@@ -264,37 +264,15 @@ def compute_hausdorff_distance(
                 min_corner_idx = coords.min(dim=0).values
                 max_corner_idx = coords.max(dim=0).values
 
-                crop_pred = (
-                    y_pred[b, c][
-                        min_corner_idx[0] : max_corner_idx[0] + 1,
-                        min_corner_idx[1] : max_corner_idx[1] + 1,
-                        min_corner_idx[2] : max_corner_idx[2] + 1,
-                    ]
-                    if y_pred.ndim == 5
-                    else y_pred[b, c][
-                        min_corner_idx[0] : max_corner_idx[0] + 1, min_corner_idx[1] : max_corner_idx[1] + 1
-                    ]
+                crop_inds = (b, c) + tuple(
+                    slice(int(minc), int(maxc) + 1) for minc, maxc in zip(min_corner_idx, max_corner_idx)
                 )
 
-                crop_label = (
-                    y[b, c][
-                        min_corner_idx[0] : max_corner_idx[0] + 1,
-                        min_corner_idx[1] : max_corner_idx[1] + 1,
-                        min_corner_idx[2] : max_corner_idx[2] + 1,
-                    ]
-                    if y.ndim == 5
-                    else y[b, c][min_corner_idx[0] : max_corner_idx[0] + 1, min_corner_idx[1] : max_corner_idx[1] + 1]
-                )
+                crop_pred = y_pred[crop_inds]
+                crop_label = y[crop_inds]
 
-                cc_crop_mask = (
-                    cc_mask[
-                        min_corner_idx[0] : max_corner_idx[0] + 1,
-                        min_corner_idx[1] : max_corner_idx[1] + 1,
-                        min_corner_idx[2] : max_corner_idx[2] + 1,
-                    ]
-                    if y_pred.ndim == 5
-                    else cc_mask[min_corner_idx[0] : max_corner_idx[0] + 1, min_corner_idx[1] : max_corner_idx[1] + 1]
-                )
+                spatial_inds = crop_inds[2:]
+                cc_crop_mask = cc_mask[spatial_inds]
 
                 pred_masked = crop_pred * cc_crop_mask
                 label_masked = crop_label * cc_crop_mask
@@ -323,31 +301,31 @@ def compute_hausdorff_distance(
             percentile_distances = [_compute_percentile_hausdorff_distance(d, percentile) for d in distances]
             max_distance = torch.max(torch.stack(percentile_distances))
             hd[b, c] = max_distance
-        absolute_c = c + class_offset
-        if ignore_index is not None and absolute_c == ignore_index:
-            hd[b, c] = torch.tensor(float("nan"), device=y_pred.device)
-            continue
-        yp = y_pred[b, c]
-        yt = y[b, c]
+            absolute_c = c + class_offset
+            if ignore_index is not None and absolute_c == ignore_index:
+                hd[b, c] = torch.tensor(float("nan"), device=y_pred.device)
+                continue
+            yp = y_pred[b, c]
+            yt = y[b, c]
 
-        warn_empty = ignore_index is None or absolute_c != ignore_index
-        _, distances, _ = get_edge_surface_distance(
-            yp,
-            yt,
-            distance_metric=distance_metric,
-            spacing=spacing_list[b],
-            symmetric=not directed,
-            class_index=absolute_c,
-            warn_empty=warn_empty,
-        )
+            warn_empty = ignore_index is None or absolute_c != ignore_index
+            _, distances, _ = get_edge_surface_distance(
+                yp,
+                yt,
+                distance_metric=distance_metric,
+                spacing=spacing_list[b],
+                symmetric=not directed,
+                class_index=absolute_c,
+                warn_empty=warn_empty,
+            )
 
-        if len(distances) == 0:
-            hd[b, c] = torch.tensor(0.0, device=y_pred.device)
-            continue
+            if len(distances) == 0:
+                hd[b, c] = torch.tensor(0.0, device=y_pred.device)
+                continue
 
-        percentile_distances = [_compute_percentile_hausdorff_distance(d, percentile) for d in distances]
+            percentile_distances = [_compute_percentile_hausdorff_distance(d, percentile) for d in distances]
 
-        hd[b, c] = torch.max(torch.stack(percentile_distances))
+            hd[b, c] = torch.max(torch.stack(percentile_distances))
     return hd
 
 
