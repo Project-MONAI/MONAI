@@ -290,6 +290,7 @@ class TestHausdorffDistance(unittest.TestCase):
     def test_channel_dimensions(self):
         with self.assertRaises(ValueError):
             HausdorffDistanceMetric(per_component=True)(torch.ones([3, 3, 144, 144]), torch.ones([3, 3, 144, 144]))
+
     @parameterized.expand(TEST_CASES_EMPTY_PREDICTION)
     def test_empty_prediction_is_infinite(self, percentile):
         """A prediction that misses the structure entirely scores `inf`, not NaN.
