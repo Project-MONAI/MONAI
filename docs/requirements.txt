@@ -1,4 +1,4 @@
-torch>=2.12.1
+torch>=2.12.1,<2.16.0
 numpy>=1.24,<3.0
 pytorch-ignite
 itk>=5.2
