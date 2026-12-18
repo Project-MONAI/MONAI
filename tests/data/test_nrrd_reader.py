@@ -128,6 +128,38 @@ class TestNrrdReader(unittest.TestCase):
         self.assertTupleEqual(image_array.shape, expected_shape[::-1])
         self.assertTupleEqual(image_array.shape, tuple(image_header["spatial_shape"]))
 
+    def test_optional_space_directions_and_origin(self):
+        """Verify NrrdReader handles headers omitting space directions and/or space origin."""
+        from types import SimpleNamespace
+
+        reader = NrrdReader()
+        img_spacings = SimpleNamespace(
+            array=np.zeros((5, 4, 3), dtype=np.float32),
+            header={"sizes": np.array([5, 4, 3]), "spacings": np.array([1.0, 1.5, 2.0])},
+        )
+        _, meta_spacings = reader.get_data(img_spacings)
+        np.testing.assert_allclose(np.diag(meta_spacings["affine"]), [-1.0, -1.5, 2.0, 1.0])
+
+        img_minimal = SimpleNamespace(
+            array=np.zeros((5, 4, 3), dtype=np.float32),
+            header={"sizes": np.array([5, 4, 3])},
+        )
+        _, meta_minimal = reader.get_data(img_minimal)
+        np.testing.assert_allclose(np.diag(meta_minimal["affine"]), [-1.0, -1.0, 1.0, 1.0])
+
+        reader_c = NrrdReader(index_order="C")
+        img_no_origin = SimpleNamespace(
+            array=np.zeros((3, 4, 5), dtype=np.float32),
+            header={
+                "sizes": np.array([5, 4, 3]),
+                "space": "left-posterior-superior",
+                "space directions": np.diag([1.0, 1.5, 2.0]),
+            },
+        )
+        _, meta_no_origin = reader_c.get_data(img_no_origin)
+        np.testing.assert_allclose(np.diag(meta_no_origin["affine"]), [-2.0, -1.5, 1.0, 1.0])
+        np.testing.assert_allclose(meta_no_origin["affine"][:3, -1], [0.0, 0.0, 0.0])
+
 
 if __name__ == "__main__":
     unittest.main()

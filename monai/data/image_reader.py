@@ -1777,7 +1777,7 @@ class NrrdReader(ImageReader):
 
             header[MetaKeys.AFFINE] = header[MetaKeys.ORIGINAL_AFFINE].copy()
             header[MetaKeys.SPATIAL_SHAPE] = header["sizes"].copy()
-            [header.pop(k) for k in ("sizes", "space origin", "space directions")]  # rm duplicated data in header
+            [header.pop(k, None) for k in ("sizes", "space origin", "space directions")]  # rm duplicated data in header
 
             if self.channel_dim is None:  # default to "no_channel" or -1
                 header[MetaKeys.ORIGINAL_CHANNEL_DIM] = (
@@ -1801,14 +1801,22 @@ class NrrdReader(ImageReader):
             ValueError: when the affine matrix is not finite.
 
         """
-        direction = header["space directions"]
-        origin = header["space origin"]
+        direction = header.get("space directions")
+        if direction is None:
+            spacings = header.get("spacings")
+            if spacings is not None:
+                direction = np.diag([float(s) if s is not None and np.isfinite(s) else 1.0 for s in spacings])
+            else:
+                ndim = len(header["sizes"]) if "sizes" in header else 3
+                direction = np.eye(ndim)
 
         x, y = direction.shape
         affine_diam = min(x, y) + 1
         affine: np.ndarray = np.eye(affine_diam)
         affine[:x, :y] = direction.T
-        affine[: (affine_diam - 1), -1] = origin  # len origin is always affine_diam - 1
+        origin = header.get("space origin")
+        if origin is not None:
+            affine[: (affine_diam - 1), -1] = origin  # len origin is always affine_diam - 1
         return _ensure_finite_affine(affine, "NrrdReader")
 
     def _switch_lps_ras(self, header: dict) -> dict:
@@ -1838,8 +1846,12 @@ class NrrdReader(ImageReader):
             header: The image metadata as dict
 
         """
-
-        header["space directions"] = np.rot90(np.flip(header["space directions"], 0))
-        header["space origin"] = header["space origin"][::-1]
-        header["sizes"] = header["sizes"][::-1]
+        if header.get("space directions") is not None:
+            header["space directions"] = np.rot90(np.flip(header["space directions"], 0))
+        if header.get("space origin") is not None:
+            header["space origin"] = header["space origin"][::-1]
+        if header.get("spacings") is not None:
+            header["spacings"] = header["spacings"][::-1]
+        if header.get("sizes") is not None:
+            header["sizes"] = header["sizes"][::-1]
         return header
