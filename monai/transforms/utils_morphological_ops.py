@@ -112,17 +112,21 @@ def get_morphological_filter_result_t(mask_t: Tensor, filter_size: int | Sequenc
     if any(size % 2 == 0 for size in filter_size):
         raise ValueError(f"All dimensions in filter_size must be odd numbers, got {filter_size}.")
 
-    structuring_element = torch.ones((mask_t.shape[1], mask_t.shape[1]) + filter_size).to(mask_t.device)
+    # one structuring element per channel, applied with a grouped convolution so that channels stay independent
+    num_channels = mask_t.shape[1]
+    structuring_element = torch.ones((num_channels, 1) + filter_size).to(mask_t.device)
 
     # Pad the input tensor to handle border pixels
-    # Calculate padding size
-    pad_size = [size // 2 for size in filter_size for _ in range(2)]
+    # Calculate padding size, `F.pad` expects the last spatial dimension first
+    pad_size = [size // 2 for size in reversed(filter_size) for _ in range(2)]
 
     input_padded = F.pad(mask_t.float(), pad_size, mode="constant", value=pad_value)
 
     # Apply filter operation
     conv_fn = F.conv2d if spatial_dims == 2 else F.conv3d
-    output = conv_fn(input_padded, structuring_element, padding=0) / torch.sum(structuring_element[0, ...])
+    output = conv_fn(input_padded, structuring_element, padding=0, groups=num_channels) / torch.sum(
+        structuring_element[0, ...]
+    )
 
     return output
 

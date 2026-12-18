@@ -96,6 +96,48 @@ class TestMorph(unittest.TestCase):
         result2 = dilate(input_data["mask"], input_data["filter_size"])
         assert_allclose(result2, expected_dilate_result, type_test=True, device_test=True, atol=0.0)
 
+    @parameterized.expand([[p] for p in TEST_NDARRAYS])
+    def test_channels_are_independent(self, p):
+        """Each channel is eroded/dilated on its own, without influence from the other channels.
+
+        Args:
+            p: callable converting the test data to a numpy array, torch tensor or MetaTensor.
+        """
+        # channel 0 holds a single foreground pixel, channel 1 is empty
+        mask = torch.zeros(1, 2, 5, 5)
+        mask[0, 0, 2, 2] = 1.0
+        dilated = dilate(p(mask), 3)
+        expected = torch.zeros(1, 2, 5, 5)
+        expected[0, 0, 1:4, 1:4] = 1.0
+        assert_allclose(dilated, p(expected), type_test=True, device_test=True, atol=0.0)
+
+        # channel 0 is all foreground, channel 1 is empty (3D)
+        mask = torch.zeros(1, 2, 4, 4, 4)
+        mask[0, 0] = 1.0
+        eroded = erode(p(mask), 3)
+        assert_allclose(eroded, p(mask), type_test=True, device_test=True, atol=0.0)
+
+    @parameterized.expand([[p] for p in TEST_NDARRAYS])
+    def test_anisotropic_filter_size(self, p):
+        """A non-isotropic filter_size is applied along the matching axes and keeps the input shape.
+
+        Args:
+            p: callable converting the test data to a numpy array, torch tensor or MetaTensor.
+        """
+        # a (3, 5) filter grows a single pixel by 1 along H and by 2 along W, keeping the input shape
+        mask = torch.zeros(1, 1, 7, 9)
+        mask[0, 0, 3, 4] = 1.0
+        expected = torch.zeros(1, 1, 7, 9)
+        expected[0, 0, 2:5, 2:7] = 1.0
+        assert_allclose(dilate(p(mask), (3, 5)), p(expected), type_test=True, device_test=True, atol=0.0)
+
+        mask = torch.zeros(1, 1, 5, 6, 7)
+        mask[0, 0, 2, 3, 3] = 1.0
+        expected = torch.zeros(1, 1, 5, 6, 7)
+        expected[0, 0, 2, 2:5, 1:6] = 1.0
+        assert_allclose(dilate(p(mask), (1, 3, 5)), p(expected), type_test=True, device_test=True, atol=0.0)
+        assert_allclose(erode(p(expected), (1, 3, 5)), p(mask), type_test=True, device_test=True, atol=0.0)
+
 
 if __name__ == "__main__":
     unittest.main()
