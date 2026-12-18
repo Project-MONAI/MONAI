@@ -141,8 +141,7 @@ class TestNrrdReader(unittest.TestCase):
         np.testing.assert_allclose(np.diag(meta_spacings["affine"]), [-1.0, -1.5, 2.0, 1.0])
 
         img_minimal = SimpleNamespace(
-            array=np.zeros((5, 4, 3), dtype=np.float32),
-            header={"sizes": np.array([5, 4, 3])},
+            array=np.zeros((5, 4, 3), dtype=np.float32), header={"sizes": np.array([5, 4, 3])}
         )
         _, meta_minimal = reader.get_data(img_minimal)
         np.testing.assert_allclose(np.diag(meta_minimal["affine"]), [-1.0, -1.0, 1.0, 1.0])
