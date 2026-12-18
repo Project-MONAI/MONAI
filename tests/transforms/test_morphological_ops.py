@@ -98,6 +98,11 @@ class TestMorph(unittest.TestCase):
 
     @parameterized.expand([[p] for p in TEST_NDARRAYS])
     def test_channels_are_independent(self, p):
+        """Each channel is eroded/dilated on its own, without influence from the other channels.
+
+        Args:
+            p: callable converting the test data to a numpy array, torch tensor or MetaTensor.
+        """
         # channel 0 holds a single foreground pixel, channel 1 is empty
         mask = torch.zeros(1, 2, 5, 5)
         mask[0, 0, 2, 2] = 1.0
@@ -114,6 +119,11 @@ class TestMorph(unittest.TestCase):
 
     @parameterized.expand([[p] for p in TEST_NDARRAYS])
     def test_anisotropic_filter_size(self, p):
+        """A non-isotropic filter_size is applied along the matching axes and keeps the input shape.
+
+        Args:
+            p: callable converting the test data to a numpy array, torch tensor or MetaTensor.
+        """
         # a (3, 5) filter grows a single pixel by 1 along H and by 2 along W, keeping the input shape
         mask = torch.zeros(1, 1, 7, 9)
         mask[0, 0, 3, 4] = 1.0
