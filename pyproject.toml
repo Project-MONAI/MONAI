@@ -7,7 +7,7 @@ requires = [
   "more-itertools>=8.0",
   "ninja",
   "packaging",
-  "torch>=2.12.1",
+  "torch>=2.12.1,<2.16.0",  # need to exclude most recent PyTorch for Torchscript compat, see #9402
   "numpy>=1.24,<3.0",
   "backports.tarfile"  # see https://github.com/Project-MONAI/MONAI/issues/8791
 ]
@@ -42,7 +42,7 @@ classifiers = [
   "Typing :: Typed",
 ]
 dependencies = [
-  "torch>=2.12.1",
+  "torch>=2.12.1,<2.16.0",  # need to exclude most recent PyTorch for Torchscript compat, see #9402
   "numpy>=1.24,<3.0"
 ]
 dynamic = ["version"]
