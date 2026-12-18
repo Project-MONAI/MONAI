@@ -153,15 +153,16 @@ if __name__ == "__main__":
     if args.quick:
         os.environ["QUICKTEST"] = "True"
 
+    # the files are searched from `tests/` folder, starting with `test_`
+    tests_root = Path(__file__).resolve().parent
+    tests_path = tests_root.joinpath(args.path).resolve()
+    cases = []
+
     # Get all test names (optionally from some path with some pattern)
     with PerfContext() as pc:
-        # the files are searched from `tests/` folder, starting with `test_`
-        tests_path = Path(__file__).resolve().parent.joinpath(args.path).resolve()
-        cases = []
-
         for test_file in tests_path.rglob("test_*.py"):
-            test_file = str(test_file.relative_to(tests_path).as_posix())
-            if re.search(args.pattern, test_file[:-3]):
+            test_file = str(test_file.relative_to(tests_root).as_posix())
+            if re.search(args.pattern, Path(test_file).stem):
                 case_str = f"tests.{test_file[:-3].replace('/', '.')}"
                 cases.append(case_str)
                 print(f"Adding file: {test_file} -> {case_str}")
