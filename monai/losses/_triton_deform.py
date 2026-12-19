@@ -34,6 +34,12 @@ else:
     tl, _ = optional_import("triton.language")
 
 
+# Kernels index voxels within one (batch, channel) volume in int32 and put the batch (times
+# channel, for the losses) in launch-grid Y. Larger inputs go to the PyTorch path.
+_MAX_VOLUME_VOXELS = 2**31 - 2**16  # headroom for the last block's out-of-range lanes
+_MAX_GRID_Y = 65535  # CUDA gridDim.y limit
+
+
 @lru_cache(maxsize=1)
 def _is_triton_runtime_ready() -> bool:
     """Return whether Triton's active runtime driver can initialize on this host.
@@ -547,9 +553,8 @@ def can_use_triton_diffusion_3d(pred: torch.Tensor, reduction: str) -> bool:
     """
     return (
         HAS_TRITON
-        and _is_triton_runtime_ready()
         and pred.ndim == 5
-        and pred.shape[0] > 0
+        and 0 < pred.shape[0] * 3 <= _MAX_GRID_Y
         and pred.is_cuda
         and pred.shape[1] == 3
         and pred.dtype in (torch.float32, torch.bfloat16)
@@ -559,7 +564,10 @@ def can_use_triton_diffusion_3d(pred: torch.Tensor, reduction: str) -> bool:
         and pred.shape[2] > 2
         and pred.shape[3] > 2
         and pred.shape[4] > 2
+        and pred.shape[2] * pred.shape[3] * pred.shape[4] <= _MAX_VOLUME_VOXELS
         and not _is_batched_functorch_tensor(pred)
+        # Probe the driver last so CPU inputs never initialize CUDA through Triton.
+        and _is_triton_runtime_ready()
     )
 
 

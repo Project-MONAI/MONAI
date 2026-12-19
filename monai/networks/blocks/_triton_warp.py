@@ -37,6 +37,12 @@ else:
     tl, _ = optional_import("triton.language")
 
 
+# Kernels index voxels within one (batch, channel) volume in int32 and put the batch (times
+# channel, for the losses) in launch-grid Y. Larger inputs go to the PyTorch path.
+_MAX_VOLUME_VOXELS = 2**31 - 2**16  # headroom for the last block's out-of-range lanes
+_MAX_GRID_Y = 65535  # CUDA gridDim.y limit
+
+
 @lru_cache(maxsize=1)
 def _is_triton_runtime_ready() -> bool:
     """Return whether Triton's active runtime driver can initialize on this host.
@@ -146,6 +152,12 @@ if HAS_TRITON:
             ix = tl.minimum(tl.maximum(ix, 0.0), float(h - 1))
             iy = tl.minimum(tl.maximum(iy, 0.0), float(w - 1))
             iz = tl.minimum(tl.maximum(iz, 0.0), float(d - 1))
+        else:
+            # Like PyTorch's safe_downgrade_to_int_range: nonfinite or int-overflowing
+            # coordinates become an out-of-range sentinel so every corner is masked out.
+            ix = tl.where(tl.abs(ix) < 1.0e9, ix, -100.0)
+            iy = tl.where(tl.abs(iy) < 1.0e9, iy, -100.0)
+            iz = tl.where(tl.abs(iz) < 1.0e9, iz, -100.0)
 
         x0 = tl.floor(ix).to(tl.int32)
         y0 = tl.floor(iy).to(tl.int32)
@@ -299,9 +311,10 @@ if HAS_TRITON:
             in_y = (iy_raw > 0.0) & (iy_raw < float(w - 1))
             in_z = (iz_raw > 0.0) & (iz_raw < float(d - 1))
         else:
-            ix = ix_raw
-            iy = iy_raw
-            iz = iz_raw
+            # Same sentinel as the forward kernel for nonfinite / int-overflowing coordinates.
+            ix = tl.where(tl.abs(ix_raw) < 1.0e9, ix_raw, -100.0)
+            iy = tl.where(tl.abs(iy_raw) < 1.0e9, iy_raw, -100.0)
+            iz = tl.where(tl.abs(iz_raw) < 1.0e9, iz_raw, -100.0)
             in_x = mask
             in_y = mask
             in_z = mask
@@ -493,8 +506,13 @@ class _TritonWarp3DFunction(torch.autograd.Function):
             return None, None, None
         if torch.is_grad_enabled():
             with torch.enable_grad():
-                py_out = _pytorch_warp_3d_ref(image, ddf, ctx.border_pad)
-                req_inputs = [t for t, need in ((image, need_img), (ddf, need_ddf)) if need]
+                # Differentiate through distinct aliases: DVF2DDF passes the same tensor as both
+                # ``image`` and ``ddf``, and grad w.r.t. that one tensor would return the total
+                # derivative in both slots, which the outer graph would then count twice.
+                image_a = image.view_as(image)
+                ddf_a = ddf.view_as(ddf)
+                py_out = _pytorch_warp_3d_ref(image_a, ddf_a, ctx.border_pad)
+                req_inputs = [t for t, need in ((image_a, need_img), (ddf_a, need_ddf)) if need]
                 grads = torch.autograd.grad(py_out, req_inputs, grad_outputs=grad_out, create_graph=True)
             it = iter(grads)
             return (next(it) if need_img else None), (next(it) if need_ddf else None), None
@@ -549,10 +567,9 @@ def can_use_triton_warp_3d(image: torch.Tensor, ddf: torch.Tensor, mode: str, pa
     """
     return (
         HAS_TRITON
-        and _is_triton_runtime_ready()
         and not jitter
         and image.ndim == 5
-        and image.shape[0] > 0
+        and 0 < image.shape[0] <= _MAX_GRID_Y
         and image.shape[1] > 0
         and image.is_cuda
         and ddf.is_cuda
@@ -564,8 +581,14 @@ def can_use_triton_warp_3d(image: torch.Tensor, ddf: torch.Tensor, mode: str, pa
         and image.shape[2] > 1
         and image.shape[3] > 1
         and image.shape[4] > 1
+        and image.shape[2] * image.shape[3] * image.shape[4] <= _MAX_VOLUME_VOXELS
+        # The image-gradient path accumulates with float atomics; leave deterministic mode
+        # to native grid_sample, which applies PyTorch's own nondeterminism policy.
+        and not (image.requires_grad and torch.are_deterministic_algorithms_enabled())
         and not _is_batched_functorch_tensor(image)
         and not _is_batched_functorch_tensor(ddf)
+        # Probe the driver last so CPU inputs never initialize CUDA through Triton.
+        and _is_triton_runtime_ready()
     )
 
 

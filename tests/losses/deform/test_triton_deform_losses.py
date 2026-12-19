@@ -19,10 +19,17 @@ import torch
 from monai.data import MetaTensor
 from monai.losses import BendingEnergyLoss, DiffusionLoss
 from monai.losses import deform as deform_mod
-from monai.losses._triton_deform import HAS_TRITON, triton_bending_energy_3d, triton_diffusion_loss_3d
+from monai.losses._triton_deform import (
+    HAS_TRITON,
+    _is_triton_runtime_ready,
+    triton_bending_energy_3d,
+    triton_diffusion_loss_3d,
+)
 
 
-@unittest.skipUnless(torch.cuda.is_available() and HAS_TRITON, "Requires CUDA and Triton")
+@unittest.skipUnless(
+    torch.cuda.is_available() and HAS_TRITON and _is_triton_runtime_ready(), "Requires CUDA and a usable Triton runtime"
+)
 class TestTritonDeformLosses3D(unittest.TestCase):
     """Parity and edge-case tests for the 3D Triton :class:`DiffusionLoss` and :class:`BendingEnergyLoss` backends."""
 

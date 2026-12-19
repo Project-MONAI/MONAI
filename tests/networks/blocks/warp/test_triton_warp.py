@@ -19,10 +19,12 @@ import torch
 from monai.data import MetaTensor
 from monai.networks.blocks import DVF2DDF, Warp
 from monai.networks.blocks import warp as warp_mod
-from monai.networks.blocks._triton_warp import HAS_TRITON, triton_warp_3d
+from monai.networks.blocks._triton_warp import HAS_TRITON, _is_triton_runtime_ready, triton_warp_3d
 
 
-@unittest.skipUnless(torch.cuda.is_available() and HAS_TRITON, "Requires CUDA and Triton")
+@unittest.skipUnless(
+    torch.cuda.is_available() and HAS_TRITON and _is_triton_runtime_ready(), "Requires CUDA and a usable Triton runtime"
+)
 class TestTritonWarp3D(unittest.TestCase):
     """Parity and edge-case tests for the optional 3D Triton :class:`Warp` backend."""
 
@@ -154,6 +156,31 @@ class TestTritonWarp3D(unittest.TestCase):
         assert dvf_tri.grad is not None and dvf_ref.grad is not None
         rel_grad = (dvf_tri.grad - dvf_ref.grad).norm().item() / (dvf_ref.grad.norm().item() + 1e-8)
         self.assertLess(rel_grad, 1e-3)
+
+    def test_dvf2ddf_3d_create_graph_parity(self) -> None:
+        """``create_graph=True`` gradients through :class:`DVF2DDF` match native ``grid_sample``.
+
+        DVF2DDF passes the same tensor as ``image`` and ``ddf``; the differentiable reference VJP
+        must not return the total derivative in both input slots (which would double-count it).
+        """
+        device = torch.device("cuda:0")
+        dvf = torch.randn(1, 3, 8, 9, 10, device=device, dtype=torch.float32) * 0.5
+        grads = []
+        with mock.patch.object(warp_mod, "USE_COMPILED", False):
+            dvf2ddf = DVF2DDF(num_steps=2).to(device)
+            for use_triton in (True, False):
+                x = dvf.clone().requires_grad_(True)
+                if use_triton:
+                    with mock.patch.object(warp_mod, "triton_warp_3d", wraps=triton_warp_3d) as spy:
+                        out = dvf2ddf(x)
+                        self.assertEqual(spy.call_count, 2)
+                else:
+                    with mock.patch.object(warp_mod, "can_use_triton_warp_3d", return_value=False):
+                        out = dvf2ddf(x)
+                (g,) = torch.autograd.grad(out.square().sum(), x, create_graph=True)
+                grads.append(g.detach())
+        rel = (grads[0] - grads[1]).norm().item() / (grads[1].norm().item() + 1e-8)
+        self.assertLess(rel, 1e-3)
 
     def test_warp_3d_oob_noncontig_metatensor_and_transforms(self) -> None:
         """Test OOB displacements, non-contiguous tensors, MetaTensor, empty batch, double bwd, and ``torch.func``."""
