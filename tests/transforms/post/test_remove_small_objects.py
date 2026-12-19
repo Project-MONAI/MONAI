@@ -58,6 +58,12 @@ TEST_OVERLAP_IN = np.array(
 TEST_OVERLAP_OUT = TEST_OVERLAP_IN.copy()
 TEST_OVERLAP_OUT[0] = 0
 
+# integer labels: label 2 has two voxels in each channel, four over both channels
+TEST_LABELS_IN = np.array(
+    [[[2, 2, 0, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0]], [[0, 0, 0, 2, 2], [0, 0, 0, 0, 0], [3, 3, 3, 3, 3]]]
+)
+TEST_LABELS_OUT = np.where(TEST_LABELS_IN == 2, 0, TEST_LABELS_IN)
+
 TESTS: list[tuple] = []
 for dtype in (int, float):
     for p in TEST_NDARRAYS:
@@ -70,6 +76,8 @@ for dtype in (int, float):
         # objects of different channels should not be joined along the channel dimension
         TESTS.append((dtype, p, TEST_ONEHOT_IN, TEST_ONEHOT_OUT, {"min_size": 3, "connectivity": 2}))
         TESTS.append((dtype, p, TEST_OVERLAP_IN, TEST_OVERLAP_OUT, {"min_size": 3}))
+        # the voxels of a label value should be counted in each channel, not over all channels
+        TESTS.append((dtype, p, TEST_LABELS_IN, TEST_LABELS_OUT, {"min_size": 3}))
 
 TESTS_PHYSICAL: list[tuple] = []
 for dtype in (int, float):
