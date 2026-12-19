@@ -14,6 +14,12 @@ from __future__ import annotations
 import torch
 from torch.nn.modules.loss import _Loss
 
+from monai.losses._triton_deform import (
+    can_use_triton_bending_3d,
+    can_use_triton_diffusion_3d,
+    triton_bending_energy_3d,
+    triton_diffusion_loss_3d,
+)
 from monai.utils import LossReduction
 
 
@@ -41,7 +47,7 @@ def spatial_gradient(x: torch.Tensor, dim: int) -> torch.Tensor:
         slicing_e = slicing_e + [slice_1]
     slicing_s[dim] = slice_2_s
     slicing_e[dim] = slice_2_e
-    return (x[slicing_s] - x[slicing_e]) / 2.0
+    return (x[tuple(slicing_s)] - x[tuple(slicing_e)]) / 2.0
 
 
 def spatial_gradient_squared(x: torch.Tensor, dim_1: int, dim_2: int) -> torch.Tensor:
@@ -73,11 +79,11 @@ def spatial_gradient_squared(x: torch.Tensor, dim_1: int, dim_2: int) -> torch.T
     slice_minus = slice(None, -2)
     slice_all = slice(None)
 
-    def _idx(overrides: dict) -> list:
+    def _idx(overrides: dict) -> tuple:
         out: list = [slice_all, slice_all]
         for d in range(2, x.ndim):
             out.append(overrides.get(d, slice_inner))
-        return out
+        return tuple(out)
 
     if dim_1 == dim_2:
         return x[_idx({dim_1: slice_plus})] - 2 * x[_idx({})] + x[_idx({dim_1: slice_minus})]
@@ -142,6 +148,9 @@ class BendingEnergyLoss(_Loss):
                 f"Number of vector components, i.e. number of channels of the input DDF, {pred.shape[1]}, "
                 f"does not match number of spatial dimensions, {pred.ndim - 2}"
             )
+
+        if can_use_triton_bending_3d(pred, self.reduction):
+            return triton_bending_energy_3d(pred, self.normalize, self.reduction)
 
         # spatial dimensions in a shape suited for broadcasting below
         if self.normalize:
@@ -232,6 +241,9 @@ class DiffusionLoss(_Loss):
                 f"does not match number of spatial dimensions, {pred.ndim - 2}"
             )
 
+        if can_use_triton_diffusion_3d(pred, self.reduction):
+            return triton_diffusion_loss_3d(pred, self.normalize, self.reduction)
+
         # first order gradient
         first_order_gradient = [spatial_gradient(pred, dim) for dim in range(2, pred.ndim)]
 
@@ -239,7 +251,7 @@ class DiffusionLoss(_Loss):
         if self.normalize:
             spatial_dims = torch.tensor(pred.shape, device=pred.device)[2:].reshape((1, -1) + (pred.ndim - 2) * (1,))
 
-        diffusion = torch.tensor(0)
+        diffusion = torch.tensor(0.0, device=pred.device)
         for dim_1, g in enumerate(first_order_gradient):
             dim_1 += 2
             if self.normalize:

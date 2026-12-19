@@ -18,6 +18,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from monai.config.deviceconfig import USE_COMPILED
+from monai.networks.blocks._triton_warp import can_use_triton_warp_3d, triton_warp_3d
 from monai.networks.layers.spatial_transforms import grid_pull
 from monai.networks.utils import meshgrid_ij
 from monai.transforms.spatial.functional import _compiled_unsupported
@@ -164,10 +165,15 @@ class Warp(nn.Module):
                 f"Given input {spatial_dims}-d image shape {image.shape}, the input DDF shape must be {ddf_shape}, "
                 f"Got {ddf.shape} instead."
             )
+        _use_compiled = USE_COMPILED and not _compiled_unsupported(image.device)
+
+        if not _use_compiled and can_use_triton_warp_3d(
+            image, ddf, self._interp_mode_native, self._padding_mode_native, self.jitter
+        ):
+            return triton_warp_3d(image, ddf, self._padding_mode_native)
+
         grid = self.get_reference_grid(ddf, jitter=self.jitter) + ddf
         grid = grid.permute([0] + list(range(2, 2 + spatial_dims)) + [1])  # (batch, ..., spatial_dims)
-
-        _use_compiled = USE_COMPILED and not _compiled_unsupported(image.device)
 
         if not _use_compiled:  # pytorch native grid_sample
             for i, dim in enumerate(grid.shape[1:-1]):
