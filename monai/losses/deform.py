@@ -79,8 +79,18 @@ def spatial_gradient_squared(x: torch.Tensor, dim_1: int, dim_2: int) -> torch.T
     slice_minus = slice(None, -2)
     slice_all = slice(None)
 
-    def _idx(overrides: dict) -> tuple:
-        out: list = [slice_all, slice_all]
+    def _idx(overrides: dict[int, slice]) -> tuple[slice, ...]:
+        """Build an indexing tuple for ``x`` applying per-axis slice overrides.
+
+        Args:
+            overrides: Mapping from spatial dimension index (``>= 2``) to a ``slice``.
+                Spatial axes not present in ``overrides`` default to ``slice(1, -1)``.
+
+        Returns:
+            Tuple of length ``x.ndim`` containing ``slice(None)`` for batch and channel
+            axes followed by the resolved slice for each spatial dimension.
+        """
+        out: list[slice] = [slice_all, slice_all]
         for d in range(2, x.ndim):
             out.append(overrides.get(d, slice_inner))
         return tuple(out)
@@ -131,6 +141,18 @@ class BendingEnergyLoss(_Loss):
         Args:
             pred: the shape should be BCH(WD)
 
+        Returns:
+            Bending energy loss tensor. Returns a scalar tensor when ``self.reduction`` is
+            ``"mean"`` or ``"sum"``, or an unreduced tensor preserving batch and channel
+            dimensions with each spatial axis cropped by one voxel per side when
+            ``self.reduction`` is ``"none"``.
+
+        Returns:
+            Diffusion loss tensor. Returns a scalar tensor when ``self.reduction`` is
+            ``"mean"`` or ``"sum"``, or an unreduced tensor preserving batch and channel
+            dimensions with each spatial axis cropped by one voxel per side when
+            ``self.reduction`` is ``"none"``.
+
         Raises:
             ValueError: When ``self.reduction`` is not one of ["mean", "sum", "none"].
             ValueError: When ``pred`` is not 3-d, 4-d or 5-d.
@@ -149,7 +171,7 @@ class BendingEnergyLoss(_Loss):
                 f"does not match number of spatial dimensions, {pred.ndim - 2}"
             )
 
-        if can_use_triton_bending_3d(pred, self.reduction):
+        if can_use_triton_bending_3d(pred, self.reduction, self.normalize):
             return triton_bending_energy_3d(pred, self.normalize, self.reduction)
 
         # spatial dimensions in a shape suited for broadcasting below

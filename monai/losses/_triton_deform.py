@@ -17,6 +17,7 @@ in a single pass without materializing intermediate 3D spatial gradient tensors.
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any, cast
 
 import torch
@@ -31,6 +32,113 @@ if TYPE_CHECKING:
 else:
     triton, HAS_TRITON = optional_import("triton")
     tl, _ = optional_import("triton.language")
+
+
+@lru_cache(maxsize=1)
+def _is_triton_runtime_ready() -> bool:
+    """Return whether Triton's active runtime driver can initialize on this host.
+
+    Returns:
+        ``True`` if Triton is installed and its active driver utilities initialize
+        without error (e.g., required toolchain is present), ``False`` otherwise.
+    """
+    if not HAS_TRITON:
+        return False
+    try:
+        _ = triton.runtime.driver.active.utils
+        return True
+    except Exception:
+        return False
+
+
+def _is_batched_functorch_tensor(tensor: torch.Tensor) -> bool:
+    """Return whether ``tensor`` is a ``torch.func.vmap`` batched tensor.
+
+    Args:
+        tensor: Tensor to inspect.
+
+    Returns:
+        ``True`` when ``tensor`` is a functorch batched tensor, ``False`` otherwise.
+    """
+    fn = getattr(getattr(torch._C, "_functorch", None), "is_batchedtensor", None)
+    return bool(fn(tensor)) if fn is not None else False
+
+
+def _preserve_meta(out: torch.Tensor, src_tensor: torch.Tensor) -> torch.Tensor:
+    """Copy ``MetaTensor`` metadata and affine from ``src_tensor`` onto ``out`` when applicable.
+
+    Args:
+        out: Newly allocated output tensor.
+        src_tensor: Input tensor whose metadata should be preserved.
+
+    Returns:
+        ``out`` with metadata and affine copied from ``src_tensor`` if both support it.
+    """
+    if hasattr(src_tensor, "meta") and hasattr(out, "copy_meta_from"):
+        out.copy_meta_from(src_tensor)
+    return out
+
+
+def _pytorch_diffusion_3d_ref(pred: torch.Tensor, normalize: bool, reduction: str) -> torch.Tensor:
+    """Differentiable PyTorch reference 3D diffusion loss used for higher-order backward.
+
+    Args:
+        pred: Input 5D displacement field of shape ``(B, 3, H, W, D)``.
+        normalize: Whether to apply spatial-size normalization.
+        reduction: Reduction mode (``"mean"``, ``"sum"``, or ``"none"``).
+
+    Returns:
+        Diffusion loss tensor matching :class:`monai.losses.DiffusionLoss`.
+    """
+    from monai.losses.deform import spatial_gradient
+
+    first_order = [spatial_gradient(pred, dim) for dim in range(2, 5)]
+    if normalize:
+        spatial_dims = torch.tensor(pred.shape, device=pred.device)[2:].reshape((1, -1, 1, 1, 1))
+    diffusion = torch.tensor(0.0, device=pred.device)
+    for dim_1, g in enumerate(first_order, start=2):
+        if normalize:
+            g = g * (pred.shape[dim_1] / spatial_dims)
+        diffusion = diffusion + g**2
+    if reduction == "mean":
+        return torch.mean(diffusion)
+    if reduction == "sum":
+        return torch.sum(diffusion)
+    return diffusion
+
+
+def _pytorch_bending_3d_ref(pred: torch.Tensor, normalize: bool, reduction: str) -> torch.Tensor:
+    """Differentiable PyTorch reference 3D bending energy used for higher-order backward.
+
+    Args:
+        pred: Input 5D displacement field of shape ``(B, 3, H, W, D)``.
+        normalize: Whether to apply spatial-size normalization.
+        reduction: Reduction mode (``"mean"``, ``"sum"``, or ``"none"``).
+
+    Returns:
+        Bending energy loss tensor matching :class:`monai.losses.BendingEnergyLoss`.
+    """
+    from monai.losses.deform import spatial_gradient_squared
+
+    if normalize:
+        spatial_dims = torch.tensor(pred.shape, device=pred.device)[2:].reshape((1, -1, 1, 1, 1))
+    energy = torch.tensor(0.0, device=pred.device)
+    for dim_1 in range(2, 5):
+        d2 = spatial_gradient_squared(pred, dim_1, dim_1)
+        if normalize:
+            d2 = d2 * (pred.shape[dim_1] ** 2 / spatial_dims)
+        energy = energy + d2**2
+        for dim_2 in range(dim_1 + 1, 5):
+            d2_mixed = spatial_gradient_squared(pred, dim_1, dim_2)
+            if normalize:
+                d2_mixed = d2_mixed * (pred.shape[dim_1] * pred.shape[dim_2] / spatial_dims)
+            energy = energy + 2 * d2_mixed**2
+    if reduction == "mean":
+        return torch.mean(energy)
+    if reduction == "sum":
+        return torch.sum(energy)
+    return energy
+
 
 if HAS_TRITON:
 
@@ -58,6 +166,26 @@ if HAS_TRITON:
         reduce_sum: tl.constexpr,
         block_size: tl.constexpr,
     ):
+        """Fused 3D central finite-difference diffusion energy forward kernel.
+
+        Args:
+            pred_ptr: Pointer to contiguous 5D displacement field ``(B, 3, H, W, D)``.
+            out_ptr: Pointer to scalar FP32 accumulator ``(1,)`` when ``reduce_sum`` is
+                ``True``, or unreduced buffer ``(B, 3, H - 2, W - 2, D - 2)`` otherwise.
+            h: Spatial height ``H`` (> 2).
+            w: Spatial width ``W`` (> 2).
+            d: Spatial depth ``D`` (> 2).
+            hi: Interior height ``H - 2``.
+            wi: Interior width ``W - 2``.
+            di: Interior depth ``D - 2``.
+            ni: Interior voxels ``(H - 2) * (W - 2) * (D - 2)``.
+            n: Total voxels ``H * W * D``.
+            wx0, wy0, wz0: Scaled squared axis weights ``0.25 * w_{0,d}^2`` for channel 0.
+            wx1, wy1, wz1: Scaled squared axis weights ``0.25 * w_{1,d}^2`` for channel 1.
+            wx2, wy2, wz2: Scaled squared axis weights ``0.25 * w_{2,d}^2`` for channel 2.
+            reduce_sum: Whether to atomically reduce into ``out_ptr[0]``.
+            block_size: Number of interior voxels processed per program instance.
+        """
         pid_n = tl.program_id(0)
         bc = tl.program_id(1)  # b * 3 + c
         ch = bc % 3
@@ -74,7 +202,10 @@ if HAS_TRITON:
         y = yi + 1
         z = zi + 1
         wd: tl.constexpr = w * d
-        base = bc * n
+        bc64 = bc.to(tl.int64)
+        n64 = tl.full((), n, tl.int64)
+        ni64 = tl.full((), ni, tl.int64)
+        base = bc64 * n64
         idx = x * wd + y * d + z
 
         dx = tl.load(pred_ptr + base + idx + wd, mask=mask, other=0.0).to(tl.float32) - tl.load(
@@ -97,7 +228,7 @@ if HAS_TRITON:
             blk_sum = tl.sum(tl.where(mask, e, 0.0), axis=0)
             tl.atomic_add(out_ptr, blk_sum)
         else:
-            tl.store(out_ptr + bc * ni + i_idx, e, mask=mask)
+            tl.store(out_ptr + bc64 * ni64 + i_idx, e, mask=mask)
 
     @triton.jit  # type: ignore[untyped-decorator]
     def _diffusion3d_bwd_kernel(  # type: ignore[no-untyped-def]
@@ -138,7 +269,10 @@ if HAS_TRITON:
         x = xy // w
         wd: tl.constexpr = w * d
         widi: tl.constexpr = wi * di
-        base = bc * n
+        bc64 = bc.to(tl.int64)
+        n64 = tl.full((), n, tl.int64)
+        ni64 = tl.full((), ni, tl.int64)
+        base = bc64 * n64
 
         u = tl.load(pred_ptr + base + idx, mask=mask, other=0.0).to(tl.float32)
 
@@ -164,7 +298,7 @@ if HAS_TRITON:
             g_xm = go_scalar
             g_xp = go_scalar
         else:
-            go_base = bc * ni
+            go_base = bc64 * ni64
             g_xm = tl.load(grad_out_ptr + go_base + (x - 2) * widi + (y - 1) * di + (z - 1), mask=m_xm, other=0.0).to(
                 tl.float32
             )
@@ -182,7 +316,7 @@ if HAS_TRITON:
             g_ym = go_scalar
             g_yp = go_scalar
         else:
-            go_base = bc * ni
+            go_base = bc64 * ni64
             g_ym = tl.load(grad_out_ptr + go_base + (x - 1) * widi + (y - 2) * di + (z - 1), mask=m_ym, other=0.0).to(
                 tl.float32
             )
@@ -200,7 +334,7 @@ if HAS_TRITON:
             g_zm = go_scalar
             g_zp = go_scalar
         else:
-            go_base = bc * ni
+            go_base = bc64 * ni64
             g_zm = tl.load(grad_out_ptr + go_base + (x - 1) * widi + (y - 1) * di + (z - 2), mask=m_zm, other=0.0).to(
                 tl.float32
             )
@@ -213,98 +347,153 @@ if HAS_TRITON:
 
 
 def _norm_weights(h: int, w: int, d: int, normalize: bool) -> tuple[float, ...]:
+    """Compute squared per-(channel, axis) normalization weights for 3D ``DiffusionLoss``.
+
+    Args:
+        h: Spatial height ``H``.
+        w: Spatial width ``W``.
+        d: Spatial depth ``D``.
+        normalize: If ``True``, scale derivatives by ``(dims[axis] / dims[channel]) ** 2``;
+            otherwise return all ones.
+
+    Returns:
+        Nine-element tuple of squared weights ordered ``(c=0..2, axis=0..2)``.
+    """
     if not normalize:
         return (1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0)
     dims = (float(h), float(w), float(d))
-    # For channel c and spatial deriv dim d: factor = dims[d] / dims[c], squared = (dims[d] / dims[c])^2
-    return tuple((dims[d] / dims[c]) ** 2 for c in range(3) for d in range(3))
+    return tuple((dims[axis] / dims[c]) ** 2 for c in range(3) for axis in range(3))
 
 
 class _TritonDiffusionLoss3DFunction(torch.autograd.Function):
+    """Autograd wrapper around the fused 3D Triton ``DiffusionLoss`` kernels."""
+
     @staticmethod
-    def forward(ctx: Any, pred: torch.Tensor, normalize: bool, reduction: str) -> torch.Tensor:
+    def forward(pred: torch.Tensor, normalize: bool, reduction: str) -> torch.Tensor:
+        """Compute 3D diffusion energy on ``pred.device`` in a single Triton pass.
+
+        Args:
+            pred: 5D CUDA displacement field of shape ``(B, 3, H, W, D)`` with ``H, W, D > 2``.
+            normalize: Whether to apply spatial-size normalization.
+            reduction: Reduction mode (``"mean"``, ``"sum"``, or ``"none"``).
+
+        Returns:
+            Scalar tensor when ``reduction`` is ``"mean"`` or ``"sum"``, or an unreduced
+            tensor of shape ``(B, 3, H - 2, W - 2, D - 2)`` when ``reduction == "none"``.
+        """
         pred_c = pred.contiguous()
         batch_size, _, h, w, d = pred_c.shape
         hi, wi, di = h - 2, w - 2, d - 2
         ni = hi * wi * di
         n = h * w * d
         w2 = _norm_weights(h, w, d, normalize)
-        # Forward uses 0.25 * w^2 because central diff divides by 2
+        # Forward uses 0.25 * w^2 because central diff divides by 2.
         fw = tuple(0.25 * x for x in w2)
         reduce_flag = reduction in ("mean", "sum")
 
         block_size = 256
         grid = ((ni + block_size - 1) // block_size, batch_size * 3)
-        if reduce_flag:
-            out_buf = pred_c.new_zeros((1,), dtype=torch.float32)
-            _diffusion3d_fwd_kernel[grid](
-                pred_c,
-                out_buf,
-                h=h,
-                w=w,
-                d=d,
-                hi=hi,
-                wi=wi,
-                di=di,
-                ni=ni,
-                n=n,
-                wx0=fw[0],
-                wy0=fw[1],
-                wz0=fw[2],
-                wx1=fw[3],
-                wy1=fw[4],
-                wz1=fw[5],
-                wx2=fw[6],
-                wy2=fw[7],
-                wz2=fw[8],
-                reduce_sum=True,
-                block_size=block_size,
-                num_warps=4,
-            )
-            out = (out_buf.squeeze(0) / float(batch_size * 3 * ni)) if reduction == "mean" else out_buf.squeeze(0)
-            out = out.to(pred_c.dtype)
-        else:
-            out = pred_c.new_empty((batch_size, 3, hi, wi, di), dtype=pred_c.dtype)
-            _diffusion3d_fwd_kernel[grid](
-                pred_c,
-                out,
-                h=h,
-                w=w,
-                d=d,
-                hi=hi,
-                wi=wi,
-                di=di,
-                ni=ni,
-                n=n,
-                wx0=fw[0],
-                wy0=fw[1],
-                wz0=fw[2],
-                wx1=fw[3],
-                wy1=fw[4],
-                wz1=fw[5],
-                wx2=fw[6],
-                wy2=fw[7],
-                wz2=fw[8],
-                reduce_sum=False,
-                block_size=block_size,
-                num_warps=4,
-            )
+        with torch.cuda.device(pred_c.device):
+            if reduce_flag:
+                out_buf = pred_c.new_zeros((1,), dtype=torch.float32)
+                _diffusion3d_fwd_kernel[grid](
+                    pred_c,
+                    out_buf,
+                    h=h,
+                    w=w,
+                    d=d,
+                    hi=hi,
+                    wi=wi,
+                    di=di,
+                    ni=ni,
+                    n=n,
+                    wx0=fw[0],
+                    wy0=fw[1],
+                    wz0=fw[2],
+                    wx1=fw[3],
+                    wy1=fw[4],
+                    wz1=fw[5],
+                    wx2=fw[6],
+                    wy2=fw[7],
+                    wz2=fw[8],
+                    reduce_sum=True,
+                    block_size=block_size,
+                    num_warps=4,
+                )
+                out = (out_buf.squeeze(0) / float(batch_size * 3 * ni)) if reduction == "mean" else out_buf.squeeze(0)
+                out = out.to(pred_c.dtype)
+            else:
+                out = pred_c.new_empty((batch_size, 3, hi, wi, di), dtype=pred_c.dtype)
+                _diffusion3d_fwd_kernel[grid](
+                    pred_c,
+                    out,
+                    h=h,
+                    w=w,
+                    d=d,
+                    hi=hi,
+                    wi=wi,
+                    di=di,
+                    ni=ni,
+                    n=n,
+                    wx0=fw[0],
+                    wy0=fw[1],
+                    wz0=fw[2],
+                    wx1=fw[3],
+                    wy1=fw[4],
+                    wz1=fw[5],
+                    wx2=fw[6],
+                    wy2=fw[7],
+                    wz2=fw[8],
+                    reduce_sum=False,
+                    block_size=block_size,
+                    num_warps=4,
+                )
+        return _preserve_meta(out, pred_c)
 
-        ctx.save_for_backward(pred_c)
+    @staticmethod
+    def setup_context(ctx: Any, inputs: tuple[Any, ...], output: torch.Tensor) -> None:
+        """Save input tensor and configuration for backward and ``torch.func`` transforms.
+
+        Args:
+            ctx: Autograd context object.
+            inputs: Tuple ``(pred, normalize, reduction)`` passed to :meth:`forward`.
+            output: Loss tensor returned by :meth:`forward`.
+        """
+        pred, normalize, reduction = inputs
+        ctx.save_for_backward(pred)
         ctx.normalize = normalize
         ctx.reduction = reduction
-        ctx.w2 = w2
-        return out
 
     @staticmethod
     def backward(ctx: Any, grad_out: torch.Tensor) -> tuple[torch.Tensor | None, None, None]:
-        (pred_c,) = ctx.saved_tensors
+        """Compute gradient with respect to ``pred``.
+
+        Uses the fused Triton adjoint kernel for ordinary first-order backward and falls
+        back to a differentiable PyTorch reference VJP when ``create_graph=True``.
+
+        Args:
+            ctx: Autograd context populated by :meth:`setup_context`.
+            grad_out: Upstream gradient tensor (scalar for ``mean``/``sum``, or
+                ``(B, 3, H - 2, W - 2, D - 2)`` for ``none``).
+
+        Returns:
+            Tuple ``(grad_pred, None, None)``.
+        """
+        (pred,) = ctx.saved_tensors
+        if torch.is_grad_enabled():
+            with torch.enable_grad():
+                py_out = _pytorch_diffusion_3d_ref(pred, ctx.normalize, ctx.reduction)
+                (grad_in,) = torch.autograd.grad(py_out, pred, grad_outputs=grad_out, create_graph=True)
+            return grad_in, None, None
+
+        pred_c = pred.contiguous()
         batch_size, _, h, w, d = pred_c.shape
         hi, wi, di = h - 2, w - 2, d - 2
         ni = hi * wi * di
         n = h * w * d
-        # Backward uses 0.5 * w^2 = 2 * (0.25 * w^2)
-        bw = tuple(0.5 * x for x in ctx.w2)
+        w2 = _norm_weights(h, w, d, ctx.normalize)
+        # Backward uses 0.5 * w^2 = 2 * (0.25 * w^2).
+        bw = tuple(0.5 * x for x in w2)
         scalar_grad = ctx.reduction in ("mean", "sum")
         scale_factor = (1.0 / float(batch_size * 3 * ni)) if ctx.reduction == "mean" else 1.0
         go_c = grad_out.contiguous().view(1) if scalar_grad else grad_out.contiguous()
@@ -312,50 +501,80 @@ class _TritonDiffusionLoss3DFunction(torch.autograd.Function):
         grad_in = torch.empty_like(pred_c)
         block_size = 256
         grid = ((n + block_size - 1) // block_size, batch_size * 3)
-        _diffusion3d_bwd_kernel[grid](
-            pred_c,
-            go_c,
-            grad_in,
-            h=h,
-            w=w,
-            d=d,
-            hi=hi,
-            wi=wi,
-            di=di,
-            ni=ni,
-            n=n,
-            wx0=bw[0],
-            wy0=bw[1],
-            wz0=bw[2],
-            wx1=bw[3],
-            wy1=bw[4],
-            wz1=bw[5],
-            wx2=bw[6],
-            wy2=bw[7],
-            wz2=bw[8],
-            scalar_grad=scalar_grad,
-            scale_factor=scale_factor,
-            block_size=block_size,
-            num_warps=4,
-        )
+        with torch.cuda.device(pred_c.device):
+            _diffusion3d_bwd_kernel[grid](
+                pred_c,
+                go_c,
+                grad_in,
+                h=h,
+                w=w,
+                d=d,
+                hi=hi,
+                wi=wi,
+                di=di,
+                ni=ni,
+                n=n,
+                wx0=bw[0],
+                wy0=bw[1],
+                wz0=bw[2],
+                wx1=bw[3],
+                wy1=bw[4],
+                wz1=bw[5],
+                wx2=bw[6],
+                wy2=bw[7],
+                wz2=bw[8],
+                scalar_grad=scalar_grad,
+                scale_factor=scale_factor,
+                block_size=block_size,
+                num_warps=4,
+            )
         return grad_in, None, None
 
 
 def can_use_triton_diffusion_3d(pred: torch.Tensor, reduction: str) -> bool:
+    """Return whether ``pred`` is eligible for the fused 3D Triton ``DiffusionLoss`` path.
+
+    Routes FP16 inputs, low-precision CUDA autocast contexts, deterministic reduced
+    reductions, empty batches, and functorch ``vmap`` batched tensors to the PyTorch
+    fallback so precision, overflow, and determinism semantics match exactly.
+
+    Args:
+        pred: Input displacement field tensor expected to have shape ``(B, 3, H, W, D)``.
+        reduction: Reduction mode string (``"mean"``, ``"sum"``, or ``"none"``).
+
+    Returns:
+        ``True`` if all runtime, shape, dtype, device, autocast, and determinism preconditions hold.
+    """
     return (
         HAS_TRITON
+        and _is_triton_runtime_ready()
         and pred.ndim == 5
+        and pred.shape[0] > 0
         and pred.is_cuda
         and pred.shape[1] == 3
-        and pred.dtype in (torch.float32, torch.float16, torch.bfloat16)
+        and pred.dtype in (torch.float32, torch.bfloat16)
+        and not (pred.dtype != torch.float32 and torch.is_autocast_enabled("cuda"))
         and reduction in ("mean", "sum", "none")
+        and not (reduction in ("mean", "sum") and torch.are_deterministic_algorithms_enabled())
         and pred.shape[2] > 2
         and pred.shape[3] > 2
         and pred.shape[4] > 2
+        and not _is_batched_functorch_tensor(pred)
     )
 
 
 def triton_diffusion_loss_3d(pred: torch.Tensor, normalize: bool, reduction: str) -> torch.Tensor:
+    """Compute 3D :class:`monai.losses.DiffusionLoss` via the fused Triton backend.
+
+    Args:
+        pred: 5D CUDA displacement field of shape ``(B, 3, H, W, D)`` with ``H, W, D > 2``.
+        normalize: Whether to divide out spatial sizes for scale invariance.
+        reduction: Reduction mode (``"mean"``, ``"sum"``, or ``"none"``).
+
+    Returns:
+        Scalar loss tensor for ``"mean"``/``"sum"``, or shape ``(B, 3, H - 2, W - 2, D - 2)``
+        for ``"none"``, preserving ``MetaTensor`` metadata when present.
+    """
     return cast(torch.Tensor, _TritonDiffusionLoss3DFunction.apply(pred, normalize, reduction))
 
 
@@ -400,6 +619,29 @@ if HAS_TRITON:
         reduce_sum: tl.constexpr,
         block_size: tl.constexpr,
     ):
+        """Fused 3D bending energy forward kernel (pure + compact 4-point mixed partials).
+
+        Args:
+            pred_ptr: Pointer to contiguous 5D displacement field ``(B, 3, H, W, D)``.
+            out_ptr: Pointer to scalar FP32 accumulator ``(1,)`` when ``reduce_sum`` is
+                ``True``, or unreduced buffer ``(B, 3, H - 2, W - 2, D - 2)`` otherwise.
+            h: Spatial height ``H`` (> 2).
+            w: Spatial width ``W`` (> 2).
+            d: Spatial depth ``D`` (> 2).
+            hi: Interior height ``H - 2``.
+            wi: Interior width ``W - 2``.
+            di: Interior depth ``D - 2``.
+            ni: Interior voxels ``(H - 2) * (W - 2) * (D - 2)``.
+            n: Total voxels ``H * W * D``.
+            wxx0, wyy0, wzz0: Squared pure second-derivative weights for channel 0.
+            wxx1, wyy1, wzz1: Squared pure second-derivative weights for channel 1.
+            wxx2, wyy2, wzz2: Squared pure second-derivative weights for channel 2.
+            wxy0, wxz0, wyz0: Scaled squared mixed partial weights ``0.125 * s^2`` for channel 0.
+            wxy1, wxz1, wyz1: Scaled squared mixed partial weights ``0.125 * s^2`` for channel 1.
+            wxy2, wxz2, wyz2: Scaled squared mixed partial weights ``0.125 * s^2`` for channel 2.
+            reduce_sum: Whether to atomically reduce into ``out_ptr[0]``.
+            block_size: Number of interior voxels processed per program instance.
+        """
         pid_n = tl.program_id(0)
         bc = tl.program_id(1)
         ch = bc % 3
@@ -415,7 +657,10 @@ if HAS_TRITON:
         y = yi + 1
         z = zi + 1
         wd: tl.constexpr = w * d
-        base = bc * n
+        bc64 = bc.to(tl.int64)
+        n64 = tl.full((), n, tl.int64)
+        ni64 = tl.full((), ni, tl.int64)
+        base = bc64 * n64
         idx = x * wd + y * d + z
 
         u0 = tl.load(pred_ptr + base + idx, mask=mask, other=0.0).to(tl.float32)
@@ -461,7 +706,7 @@ if HAS_TRITON:
         if reduce_sum:
             tl.atomic_add(out_ptr, tl.sum(tl.where(mask, e, 0.0), axis=0))
         else:
-            tl.store(out_ptr + bc * ni + i_idx, e, mask=mask)
+            tl.store(out_ptr + bc64 * ni64 + i_idx, e, mask=mask)
 
     @triton.jit  # type: ignore[untyped-decorator]
     def _bending3d_bwd_kernel(  # type: ignore[no-untyped-def]
@@ -499,6 +744,31 @@ if HAS_TRITON:
         scale_factor,
         block_size: tl.constexpr,
     ):
+        """Fused 3D bending energy analytical adjoint backward kernel.
+
+        Args:
+            pred_ptr: Pointer to contiguous 5D displacement field ``(B, 3, H, W, D)``.
+            grad_out_ptr: Pointer to scalar upstream gradient ``(1,)`` when ``scalar_grad``
+                is ``True``, or unreduced tensor ``(B, 3, H - 2, W - 2, D - 2)`` otherwise.
+            grad_in_ptr: Pointer to output gradient buffer ``(B, 3, H, W, D)``.
+            h: Spatial height ``H`` (> 2).
+            w: Spatial width ``W`` (> 2).
+            d: Spatial depth ``D`` (> 2).
+            hi: Interior height ``H - 2``.
+            wi: Interior width ``W - 2``.
+            di: Interior depth ``D - 2``.
+            ni: Interior voxels ``(H - 2) * (W - 2) * (D - 2)``.
+            n: Total voxels ``H * W * D``.
+            wxx0, wyy0, wzz0: Scaled pure adjoint weights ``2 * s^2`` for channel 0.
+            wxx1, wyy1, wzz1: Scaled pure adjoint weights ``2 * s^2`` for channel 1.
+            wxx2, wyy2, wzz2: Scaled pure adjoint weights ``2 * s^2`` for channel 2.
+            wxy0, wxz0, wyz0: Scaled mixed adjoint weights ``0.25 * s^2`` for channel 0.
+            wxy1, wxz1, wyz1: Scaled mixed adjoint weights ``0.25 * s^2`` for channel 1.
+            wxy2, wxz2, wyz2: Scaled mixed adjoint weights ``0.25 * s^2`` for channel 2.
+            scalar_grad: Whether ``grad_out_ptr`` holds a single reduced scalar.
+            scale_factor: Reduction scaling factor (``1 / (3 * B * ni)`` for mean, ``1.0`` for sum).
+            block_size: Number of full-volume voxels processed per program instance.
+        """
         pid_n = tl.program_id(0)
         bc = tl.program_id(1)
         ch = bc % 3
@@ -511,8 +781,11 @@ if HAS_TRITON:
         x = xy // w
         wd: tl.constexpr = w * d
         widi: tl.constexpr = wi * di
-        base = bc * n
-        go_base = bc * ni
+        bc64 = bc.to(tl.int64)
+        n64 = tl.full((), n, tl.int64)
+        ni64 = tl.full((), ni, tl.int64)
+        base = bc64 * n64
+        go_base = bc64 * ni64
 
         u0 = tl.load(pred_ptr + base + idx, mask=mask, other=0.0).to(tl.float32)
         in_x = (x >= 1) & (x <= h - 2)
@@ -744,119 +1017,176 @@ if HAS_TRITON:
 
 
 def _bending_weights(h: int, w: int, d: int, normalize: bool) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """Compute squared pure and mixed normalization weights for 3D ``BendingEnergyLoss``.
+
+    Args:
+        h: Spatial height ``H``.
+        w: Spatial width ``W``.
+        d: Spatial depth ``D``.
+        normalize: If ``True``, compute squared scale factors ``(dims[i]^2 / dims[c])^2``
+            for pure partials and ``(dims[i] * dims[j] / dims[c])^2`` for mixed partials;
+            otherwise return all ones.
+
+    Returns:
+        Tuple ``(pure, mixed)`` of two 9-element tuples ordered by channel ``c=0..2``.
+    """
     if not normalize:
-        return (1.0,) * 9, (1.0,) * 9
+        ones = (1.0,) * 9
+        return ones, ones
     dims = (float(h), float(w), float(d))
-    pure = tuple(((dims[d] ** 2) / dims[c]) ** 2 for c in range(3) for d in range(3))
-    mixed = tuple(((dims[d1] * dims[d2]) / dims[c]) ** 2 for c in range(3) for d1, d2 in ((0, 1), (0, 2), (1, 2)))
+    pure = tuple((dims[axis] * dims[axis] / dims[c]) ** 2 for c in range(3) for axis in range(3))
+    mixed = tuple((dims[i] * dims[j] / dims[c]) ** 2 for c in range(3) for i, j in ((0, 1), (0, 2), (1, 2)))
     return pure, mixed
 
 
 class _TritonBendingEnergy3DFunction(torch.autograd.Function):
+    """Autograd wrapper around the fused 3D Triton ``BendingEnergyLoss`` kernels."""
+
     @staticmethod
-    def forward(ctx: Any, pred: torch.Tensor, normalize: bool, reduction: str) -> torch.Tensor:
+    def forward(pred: torch.Tensor, normalize: bool, reduction: str) -> torch.Tensor:
+        """Compute 3D bending energy on ``pred.device`` in a single Triton pass.
+
+        Args:
+            pred: 5D CUDA displacement field of shape ``(B, 3, H, W, D)`` with ``H, W, D > 2``.
+            normalize: Whether to apply spatial-size normalization (promotes output to FP32).
+            reduction: Reduction mode (``"mean"``, ``"sum"``, or ``"none"``).
+
+        Returns:
+            Scalar tensor when ``reduction`` is ``"mean"`` or ``"sum"``, or an unreduced
+            tensor of shape ``(B, 3, H - 2, W - 2, D - 2)`` when ``reduction == "none"``.
+        """
         pred_c = pred.contiguous()
         batch_size, _, h, w, d = pred_c.shape
         hi, wi, di = h - 2, w - 2, d - 2
         ni = hi * wi * di
         n = h * w * d
         pure, mixed = _bending_weights(h, w, d, normalize)
-        # Forward mixed uses 2 / 16 = 0.125 * s^2
+        # Forward mixed uses 2 / 16 = 0.125 * s^2.
         mf = tuple(0.125 * x for x in mixed)
         reduce_flag = reduction in ("mean", "sum")
+        out_dtype = torch.float32 if normalize else pred_c.dtype
 
         block_size = 256
         grid = ((ni + block_size - 1) // block_size, batch_size * 3)
-        if reduce_flag:
-            out_buf = pred_c.new_zeros((1,), dtype=torch.float32)
-            _bending3d_fwd_kernel[grid](
-                pred_c,
-                out_buf,
-                h=h,
-                w=w,
-                d=d,
-                hi=hi,
-                wi=wi,
-                di=di,
-                ni=ni,
-                n=n,
-                wxx0=pure[0],
-                wyy0=pure[1],
-                wzz0=pure[2],
-                wxx1=pure[3],
-                wyy1=pure[4],
-                wzz1=pure[5],
-                wxx2=pure[6],
-                wyy2=pure[7],
-                wzz2=pure[8],
-                wxy0=mf[0],
-                wxz0=mf[1],
-                wyz0=mf[2],
-                wxy1=mf[3],
-                wxz1=mf[4],
-                wyz1=mf[5],
-                wxy2=mf[6],
-                wxz2=mf[7],
-                wyz2=mf[8],
-                reduce_sum=True,
-                block_size=block_size,
-                num_warps=4,
-            )
-            out = (out_buf.squeeze(0) / float(batch_size * 3 * ni)) if reduction == "mean" else out_buf.squeeze(0)
-            out_dtype = torch.float32 if normalize else pred_c.dtype
-            out = out.to(out_dtype)
-        else:
-            out_dtype = torch.float32 if normalize else pred_c.dtype
-            out = pred_c.new_empty((batch_size, 3, hi, wi, di), dtype=out_dtype)
-            _bending3d_fwd_kernel[grid](
-                pred_c,
-                out,
-                h=h,
-                w=w,
-                d=d,
-                hi=hi,
-                wi=wi,
-                di=di,
-                ni=ni,
-                n=n,
-                wxx0=pure[0],
-                wyy0=pure[1],
-                wzz0=pure[2],
-                wxx1=pure[3],
-                wyy1=pure[4],
-                wzz1=pure[5],
-                wxx2=pure[6],
-                wyy2=pure[7],
-                wzz2=pure[8],
-                wxy0=mf[0],
-                wxz0=mf[1],
-                wyz0=mf[2],
-                wxy1=mf[3],
-                wxz1=mf[4],
-                wyz1=mf[5],
-                wxy2=mf[6],
-                wxz2=mf[7],
-                wyz2=mf[8],
-                reduce_sum=False,
-                block_size=block_size,
-                num_warps=4,
-            )
+        with torch.cuda.device(pred_c.device):
+            if reduce_flag:
+                out_buf = pred_c.new_zeros((1,), dtype=torch.float32)
+                _bending3d_fwd_kernel[grid](
+                    pred_c,
+                    out_buf,
+                    h=h,
+                    w=w,
+                    d=d,
+                    hi=hi,
+                    wi=wi,
+                    di=di,
+                    ni=ni,
+                    n=n,
+                    wxx0=pure[0],
+                    wyy0=pure[1],
+                    wzz0=pure[2],
+                    wxx1=pure[3],
+                    wyy1=pure[4],
+                    wzz1=pure[5],
+                    wxx2=pure[6],
+                    wyy2=pure[7],
+                    wzz2=pure[8],
+                    wxy0=mf[0],
+                    wxz0=mf[1],
+                    wyz0=mf[2],
+                    wxy1=mf[3],
+                    wxz1=mf[4],
+                    wyz1=mf[5],
+                    wxy2=mf[6],
+                    wxz2=mf[7],
+                    wyz2=mf[8],
+                    reduce_sum=True,
+                    block_size=block_size,
+                    num_warps=4,
+                )
+                out = (out_buf.squeeze(0) / float(batch_size * 3 * ni)) if reduction == "mean" else out_buf.squeeze(0)
+                out = out.to(out_dtype)
+            else:
+                out = pred_c.new_empty((batch_size, 3, hi, wi, di), dtype=out_dtype)
+                _bending3d_fwd_kernel[grid](
+                    pred_c,
+                    out,
+                    h=h,
+                    w=w,
+                    d=d,
+                    hi=hi,
+                    wi=wi,
+                    di=di,
+                    ni=ni,
+                    n=n,
+                    wxx0=pure[0],
+                    wyy0=pure[1],
+                    wzz0=pure[2],
+                    wxx1=pure[3],
+                    wyy1=pure[4],
+                    wzz1=pure[5],
+                    wxx2=pure[6],
+                    wyy2=pure[7],
+                    wzz2=pure[8],
+                    wxy0=mf[0],
+                    wxz0=mf[1],
+                    wyz0=mf[2],
+                    wxy1=mf[3],
+                    wxz1=mf[4],
+                    wyz1=mf[5],
+                    wxy2=mf[6],
+                    wxz2=mf[7],
+                    wyz2=mf[8],
+                    reduce_sum=False,
+                    block_size=block_size,
+                    num_warps=4,
+                )
+        return _preserve_meta(out, pred_c)
 
-        ctx.save_for_backward(pred_c)
+    @staticmethod
+    def setup_context(ctx: Any, inputs: tuple[Any, ...], output: torch.Tensor) -> None:
+        """Save input tensor and configuration for backward and ``torch.func`` transforms.
+
+        Args:
+            ctx: Autograd context object.
+            inputs: Tuple ``(pred, normalize, reduction)`` passed to :meth:`forward`.
+            output: Loss tensor returned by :meth:`forward`.
+        """
+        pred, normalize, reduction = inputs
+        ctx.save_for_backward(pred)
+        ctx.normalize = normalize
         ctx.reduction = reduction
-        ctx.pure = pure
-        ctx.mixed = mixed
-        return out
 
     @staticmethod
     def backward(ctx: Any, grad_out: torch.Tensor) -> tuple[torch.Tensor | None, None, None]:
-        (pred_c,) = ctx.saved_tensors
+        """Compute gradient with respect to ``pred``.
+
+        Uses the fused Triton adjoint kernel for ordinary first-order backward and falls
+        back to a differentiable PyTorch reference VJP when ``create_graph=True``.
+
+        Args:
+            ctx: Autograd context populated by :meth:`setup_context`.
+            grad_out: Upstream gradient tensor (scalar for ``mean``/``sum``, or
+                ``(B, 3, H - 2, W - 2, D - 2)`` for ``none``).
+
+        Returns:
+            Tuple ``(grad_pred, None, None)``.
+        """
+        (pred,) = ctx.saved_tensors
+        if torch.is_grad_enabled():
+            with torch.enable_grad():
+                py_out = _pytorch_bending_3d_ref(pred, ctx.normalize, ctx.reduction)
+                (grad_in,) = torch.autograd.grad(py_out, pred, grad_outputs=grad_out, create_graph=True)
+            return grad_in, None, None
+
+        pred_c = pred.contiguous()
         batch_size, _, h, w, d = pred_c.shape
         hi, wi, di = h - 2, w - 2, d - 2
         ni = hi * wi * di
         n = h * w * d
-        pb = tuple(2.0 * x for x in ctx.pure)
-        mb = tuple(0.25 * x for x in ctx.mixed)
+        pure, mixed = _bending_weights(h, w, d, ctx.normalize)
+        pb = tuple(2.0 * x for x in pure)
+        mb = tuple(0.25 * x for x in mixed)
         scalar_grad = ctx.reduction in ("mean", "sum")
         scale_factor = (1.0 / float(batch_size * 3 * ni)) if ctx.reduction == "mean" else 1.0
         go_c = grad_out.contiguous().view(1) if scalar_grad else grad_out.contiguous()
@@ -864,47 +1194,76 @@ class _TritonBendingEnergy3DFunction(torch.autograd.Function):
         grad_in = torch.empty_like(pred_c)
         block_size = 256
         grid = ((n + block_size - 1) // block_size, batch_size * 3)
-        _bending3d_bwd_kernel[grid](
-            pred_c,
-            go_c,
-            grad_in,
-            h=h,
-            w=w,
-            d=d,
-            hi=hi,
-            wi=wi,
-            di=di,
-            ni=ni,
-            n=n,
-            wxx0=pb[0],
-            wyy0=pb[1],
-            wzz0=pb[2],
-            wxx1=pb[3],
-            wyy1=pb[4],
-            wzz1=pb[5],
-            wxx2=pb[6],
-            wyy2=pb[7],
-            wzz2=pb[8],
-            wxy0=mb[0],
-            wxz0=mb[1],
-            wyz0=mb[2],
-            wxy1=mb[3],
-            wxz1=mb[4],
-            wyz1=mb[5],
-            wxy2=mb[6],
-            wxz2=mb[7],
-            wyz2=mb[8],
-            scalar_grad=scalar_grad,
-            scale_factor=scale_factor,
-            block_size=block_size,
-            num_warps=4,
-        )
+        with torch.cuda.device(pred_c.device):
+            _bending3d_bwd_kernel[grid](
+                pred_c,
+                go_c,
+                grad_in,
+                h=h,
+                w=w,
+                d=d,
+                hi=hi,
+                wi=wi,
+                di=di,
+                ni=ni,
+                n=n,
+                wxx0=pb[0],
+                wyy0=pb[1],
+                wzz0=pb[2],
+                wxx1=pb[3],
+                wyy1=pb[4],
+                wzz1=pb[5],
+                wxx2=pb[6],
+                wyy2=pb[7],
+                wzz2=pb[8],
+                wxy0=mb[0],
+                wxz0=mb[1],
+                wyz0=mb[2],
+                wxy1=mb[3],
+                wxz1=mb[4],
+                wyz1=mb[5],
+                wxy2=mb[6],
+                wxz2=mb[7],
+                wyz2=mb[8],
+                scalar_grad=scalar_grad,
+                scale_factor=scale_factor,
+                block_size=block_size,
+                num_warps=4,
+            )
         return grad_in, None, None
 
 
-def can_use_triton_bending_3d(pred: torch.Tensor, reduction: str) -> bool:
+def can_use_triton_bending_3d(pred: torch.Tensor, reduction: str, normalize: bool = False) -> bool:
+    """Return whether ``pred`` is eligible for the fused 3D Triton ``BendingEnergyLoss`` path.
+
+    In addition to the shared preconditions in :func:`can_use_triton_diffusion_3d`,
+    routes normalized inputs to the PyTorch fallback when ``torch.get_default_dtype()``
+    is not ``torch.float32`` so dtype promotion (e.g., to FP64) matches the fallback.
+
+    Args:
+        pred: Input displacement field tensor expected to have shape ``(B, 3, H, W, D)``.
+        reduction: Reduction mode string (``"mean"``, ``"sum"``, or ``"none"``).
+        normalize: Whether spatial-size normalization is enabled.
+
+    Returns:
+        ``True`` if all runtime, shape, dtype, device, autocast, default-dtype, and
+        determinism preconditions hold.
+    """
+    if normalize and torch.get_default_dtype() != torch.float32:
+        return False
     return can_use_triton_diffusion_3d(pred, reduction)
 
 
 def triton_bending_energy_3d(pred: torch.Tensor, normalize: bool, reduction: str) -> torch.Tensor:
+    """Compute 3D :class:`monai.losses.BendingEnergyLoss` via the fused Triton backend.
+
+    Args:
+        pred: 5D CUDA displacement field of shape ``(B, 3, H, W, D)`` with ``H, W, D > 2``.
+        normalize: Whether to divide out spatial sizes for scale invariance.
+        reduction: Reduction mode (``"mean"``, ``"sum"``, or ``"none"``).
+
+    Returns:
+        Scalar loss tensor for ``"mean"``/``"sum"``, or shape ``(B, 3, H - 2, W - 2, D - 2)``
+        for ``"none"``, preserving ``MetaTensor`` metadata when present.
+    """
     return cast(torch.Tensor, _TritonBendingEnergy3DFunction.apply(pred, normalize, reduction))

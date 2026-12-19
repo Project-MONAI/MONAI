@@ -19,9 +19,11 @@ directly in registers and skipping ``atomicAdd`` image-gradient accumulation whe
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any, cast
 
 import torch
+from torch.nn import functional as F
 
 from monai.utils import optional_import
 
@@ -34,21 +36,89 @@ else:
     triton, HAS_TRITON = optional_import("triton")
     tl, _ = optional_import("triton.language")
 
+
+@lru_cache(maxsize=1)
+def _is_triton_runtime_ready() -> bool:
+    """Return whether Triton's active runtime driver can initialize on this host.
+
+    Returns:
+        ``True`` if Triton is installed and its active driver utilities initialize
+        without error (e.g., required toolchain is present), ``False`` otherwise.
+    """
+    if not HAS_TRITON:
+        return False
+    try:
+        _ = triton.runtime.driver.active.utils
+        return True
+    except Exception:
+        return False
+
+
+def _is_batched_functorch_tensor(tensor: torch.Tensor) -> bool:
+    """Return whether ``tensor`` is a ``torch.func.vmap`` batched tensor.
+
+    Args:
+        tensor: Tensor to inspect.
+
+    Returns:
+        ``True`` when ``tensor`` is a functorch batched tensor, ``False`` otherwise.
+    """
+    fn = getattr(getattr(torch._C, "_functorch", None), "is_batchedtensor", None)
+    return bool(fn(tensor)) if fn is not None else False
+
+
+def _pytorch_warp_3d_ref(image: torch.Tensor, ddf: torch.Tensor, border_pad: bool) -> torch.Tensor:
+    """Differentiable PyTorch reference 3D trilinear warp used for higher-order backward.
+
+    Args:
+        image: Moving 5D volume with shape ``(B, C, H, W, D)``.
+        ddf: Dense displacement field in voxel coordinates with shape ``(B, 3, H, W, D)``.
+        border_pad: If ``True``, use ``"border"`` padding; otherwise use ``"zeros"`` padding.
+
+    Returns:
+        Warped 5D volume with shape ``(B, C, H, W, D)``.
+    """
+    _, _, h, w, d = image.shape
+    gx = torch.arange(h, device=ddf.device, dtype=ddf.dtype).view(1, h, 1, 1) + ddf[:, 0]
+    gy = torch.arange(w, device=ddf.device, dtype=ddf.dtype).view(1, 1, w, 1) + ddf[:, 1]
+    gz = torch.arange(d, device=ddf.device, dtype=ddf.dtype).view(1, 1, 1, d) + ddf[:, 2]
+    # F.grid_sample expects normalized coordinates in [-1, 1] ordered (D, W, H).
+    grid = torch.stack(
+        [gz * (2.0 / float(d - 1)) - 1.0, gy * (2.0 / float(w - 1)) - 1.0, gx * (2.0 / float(h - 1)) - 1.0], dim=-1
+    )
+    padding_mode = "border" if border_pad else "zeros"
+    return F.grid_sample(image, grid, mode="bilinear", padding_mode=padding_mode, align_corners=True)
+
+
 if HAS_TRITON:
 
     @triton.jit  # type: ignore[untyped-decorator]
     def _triton_warp3d_fwd_kernel(
-        img_ptr,  # [B, C, H, W, D] contiguous
-        ddf_ptr,  # [B, 3, H, W, D] contiguous
-        out_ptr,  # [B, C, H, W, D] contiguous
+        img_ptr,
+        ddf_ptr,
+        out_ptr,
         channels: tl.constexpr,
         h: tl.constexpr,
         w: tl.constexpr,
         d: tl.constexpr,
         n: tl.constexpr,
-        border_pad: tl.constexpr,  # True -> border, False -> zeros
+        border_pad: tl.constexpr,
         block_size: tl.constexpr,
     ):
+        """Fused 3D trilinear warp forward kernel in voxel coordinates.
+
+        Args:
+            img_ptr: Pointer to contiguous input image of shape ``(B, C, H, W, D)``.
+            ddf_ptr: Pointer to contiguous displacement field in voxel units of shape ``(B, 3, H, W, D)``.
+            out_ptr: Pointer to contiguous output tensor of shape ``(B, C, H, W, D)``.
+            channels: Number of image channels ``C``.
+            h: Spatial height ``H`` (> 1).
+            w: Spatial width ``W`` (> 1).
+            d: Spatial depth ``D`` (> 1).
+            n: Voxels per spatial volume ``H * W * D``.
+            border_pad: If ``True``, clamp coordinates to ``[0, dim - 1]``; otherwise zero-pad.
+            block_size: Number of spatial voxels processed per program instance.
+        """
         pid_n = tl.program_id(0)
         b = tl.program_id(1)
 
@@ -61,10 +131,12 @@ if HAS_TRITON:
         x = xy // w
         wd: tl.constexpr = w * d
 
-        ddf_base = b * (3 * n)
-        ux = tl.load(ddf_ptr + ddf_base + 0 * n + idx, mask=mask, other=0.0).to(tl.float32)
-        uy = tl.load(ddf_ptr + ddf_base + 1 * n + idx, mask=mask, other=0.0).to(tl.float32)
-        uz = tl.load(ddf_ptr + ddf_base + 2 * n + idx, mask=mask, other=0.0).to(tl.float32)
+        b64 = b.to(tl.int64)
+        n64 = tl.full((), n, tl.int64)
+        ddf_base = b64 * (3 * n64)
+        ux = tl.load(ddf_ptr + ddf_base + 0 * n64 + idx, mask=mask, other=0.0).to(tl.float32)
+        uy = tl.load(ddf_ptr + ddf_base + 1 * n64 + idx, mask=mask, other=0.0).to(tl.float32)
+        uz = tl.load(ddf_ptr + ddf_base + 2 * n64 + idx, mask=mask, other=0.0).to(tl.float32)
 
         ix = x.to(tl.float32) + ux
         iy = y.to(tl.float32) + uy
@@ -134,9 +206,9 @@ if HAS_TRITON:
         w110 = fx * fy * omz
         w111 = fx * fy * fz
 
-        img_b_base = b * (channels * n)
+        img_b_base = b64 * (channels * n64)
         for c in range(channels):
-            c_base = img_b_base + c * n
+            c_base = img_b_base + c * n64
             v000 = tl.load(img_ptr + c_base + o000, mask=m000, other=0.0).to(tl.float32)
             v001 = tl.load(img_ptr + c_base + o001, mask=m001, other=0.0).to(tl.float32)
             v010 = tl.load(img_ptr + c_base + o010, mask=m010, other=0.0).to(tl.float32)
@@ -159,11 +231,11 @@ if HAS_TRITON:
 
     @triton.jit  # type: ignore[untyped-decorator]
     def _triton_warp3d_bwd_kernel(
-        grad_out_ptr,  # [B, C, H, W, D] contiguous
-        img_ptr,  # [B, C, H, W, D] contiguous
-        ddf_ptr,  # [B, 3, H, W, D] contiguous
-        grad_img_ptr,  # [B, C, H, W, D] fp32 (only written when NEED_IMG_GRAD)
-        grad_ddf_ptr,  # [B, 3, H, W, D] (only written when NEED_DDF_GRAD)
+        grad_out_ptr,
+        img_ptr,
+        ddf_ptr,
+        grad_img_ptr,
+        grad_ddf_ptr,
         channels: tl.constexpr,
         h: tl.constexpr,
         w: tl.constexpr,
@@ -174,6 +246,27 @@ if HAS_TRITON:
         need_ddf_grad: tl.constexpr,
         block_size: tl.constexpr,
     ):
+        """Fused 3D trilinear warp backward kernel for image and DDF gradients.
+
+        Args:
+            grad_out_ptr: Pointer to contiguous upstream gradient of shape ``(B, C, H, W, D)``.
+            img_ptr: Pointer to contiguous input image of shape ``(B, C, H, W, D)``.
+            ddf_ptr: Pointer to contiguous displacement field in voxel units of shape ``(B, 3, H, W, D)``.
+            grad_img_ptr: Pointer to zero-initialized FP32 image-gradient buffer of shape ``(B, C, H, W, D)``
+                (written only when ``need_img_grad`` is ``True``).
+            grad_ddf_ptr: Pointer to DDF-gradient buffer of shape ``(B, 3, H, W, D)``
+                (written only when ``need_ddf_grad`` is ``True``).
+            channels: Number of image channels ``C``.
+            h: Spatial height ``H`` (> 1).
+            w: Spatial width ``W`` (> 1).
+            d: Spatial depth ``D`` (> 1).
+            n: Voxels per spatial volume ``H * W * D``.
+            border_pad: If ``True``, clamp coordinates to ``[0, dim - 1]`` and zero DDF gradients
+                on/beyond borders (matching PyTorch's ``clip_coordinates_set_grad``); otherwise zero-pad.
+            need_img_grad: Whether to accumulate image gradients via ``tl.atomic_add``.
+            need_ddf_grad: Whether to compute and store displacement-field gradients.
+            block_size: Number of spatial voxels processed per program instance.
+        """
         pid_n = tl.program_id(0)
         b = tl.program_id(1)
 
@@ -186,10 +279,12 @@ if HAS_TRITON:
         x = xy // w
         wd: tl.constexpr = w * d
 
-        ddf_base = b * (3 * n)
-        ux = tl.load(ddf_ptr + ddf_base + 0 * n + idx, mask=mask, other=0.0).to(tl.float32)
-        uy = tl.load(ddf_ptr + ddf_base + 1 * n + idx, mask=mask, other=0.0).to(tl.float32)
-        uz = tl.load(ddf_ptr + ddf_base + 2 * n + idx, mask=mask, other=0.0).to(tl.float32)
+        b64 = b.to(tl.int64)
+        n64 = tl.full((), n, tl.int64)
+        ddf_base = b64 * (3 * n64)
+        ux = tl.load(ddf_ptr + ddf_base + 0 * n64 + idx, mask=mask, other=0.0).to(tl.float32)
+        uy = tl.load(ddf_ptr + ddf_base + 1 * n64 + idx, mask=mask, other=0.0).to(tl.float32)
+        uz = tl.load(ddf_ptr + ddf_base + 2 * n64 + idx, mask=mask, other=0.0).to(tl.float32)
 
         ix_raw = x.to(tl.float32) + ux
         iy_raw = y.to(tl.float32) + uy
@@ -199,9 +294,10 @@ if HAS_TRITON:
             ix = tl.minimum(tl.maximum(ix_raw, 0.0), float(h - 1))
             iy = tl.minimum(tl.maximum(iy_raw, 0.0), float(w - 1))
             iz = tl.minimum(tl.maximum(iz_raw, 0.0), float(d - 1))
-            in_x = (ix_raw >= 0.0) & (ix_raw <= float(h - 1))
-            in_y = (iy_raw >= 0.0) & (iy_raw <= float(w - 1))
-            in_z = (iz_raw >= 0.0) & (iz_raw <= float(d - 1))
+            # Match PyTorch clip_coordinates_set_grad: strict interior excludes both border faces.
+            in_x = (ix_raw > 0.0) & (ix_raw < float(h - 1))
+            in_y = (iy_raw > 0.0) & (iy_raw < float(w - 1))
+            in_z = (iz_raw > 0.0) & (iz_raw < float(d - 1))
         else:
             ix = ix_raw
             iy = iy_raw
@@ -269,13 +365,13 @@ if HAS_TRITON:
         w110 = fx * fy * omz
         w111 = fx * fy * fz
 
-        gx = tl.zeros([block_size], dtype=tl.float32)
-        gy = tl.zeros([block_size], dtype=tl.float32)
-        gz = tl.zeros([block_size], dtype=tl.float32)
+        gx = tl.zeros((block_size,), dtype=tl.float32)
+        gy = tl.zeros((block_size,), dtype=tl.float32)
+        gz = tl.zeros((block_size,), dtype=tl.float32)
 
-        img_b_base = b * (channels * n)
+        img_b_base = b64 * (channels * n64)
         for c in range(channels):
-            c_base = img_b_base + c * n
+            c_base = img_b_base + c * n64
             go = tl.load(grad_out_ptr + c_base + idx, mask=mask, other=0.0).to(tl.float32)
 
             if need_img_grad:
@@ -320,14 +416,26 @@ if HAS_TRITON:
             gx = tl.where(in_x, gx, 0.0)
             gy = tl.where(in_y, gy, 0.0)
             gz = tl.where(in_z, gz, 0.0)
-            tl.store(grad_ddf_ptr + ddf_base + 0 * n + idx, gx, mask=mask)
-            tl.store(grad_ddf_ptr + ddf_base + 1 * n + idx, gy, mask=mask)
-            tl.store(grad_ddf_ptr + ddf_base + 2 * n + idx, gz, mask=mask)
+            tl.store(grad_ddf_ptr + ddf_base + 0 * n64 + idx, gx, mask=mask)
+            tl.store(grad_ddf_ptr + ddf_base + 1 * n64 + idx, gy, mask=mask)
+            tl.store(grad_ddf_ptr + ddf_base + 2 * n64 + idx, gz, mask=mask)
 
 
 class _TritonWarp3DFunction(torch.autograd.Function):
+    """Autograd wrapper around the fused 3D trilinear Triton warp kernels."""
+
     @staticmethod
-    def forward(ctx, image: torch.Tensor, ddf: torch.Tensor, padding_mode: str) -> torch.Tensor:
+    def forward(image: torch.Tensor, ddf: torch.Tensor, padding_mode: str) -> torch.Tensor:
+        """Execute the 3D trilinear warp forward pass on ``image.device``.
+
+        Args:
+            image: Moving 5D CUDA tensor of shape ``(B, C, H, W, D)``.
+            ddf: Dense displacement field in voxel units of shape ``(B, 3, H, W, D)``.
+            padding_mode: Boundary padding mode, either ``"zeros"`` or ``"border"``.
+
+        Returns:
+            Warped 5D tensor with the same shape, dtype, and device as ``image``.
+        """
         img_c = image.contiguous()
         ddf_c = ddf.contiguous()
         batch_size, channels, h, w, d = img_c.shape
@@ -336,29 +444,63 @@ class _TritonWarp3DFunction(torch.autograd.Function):
         border_pad = padding_mode == "border"
         block_size = 256
         grid = ((n + block_size - 1) // block_size, batch_size)
-        _triton_warp3d_fwd_kernel[grid](
-            img_c,
-            ddf_c,
-            out,
-            channels=channels,
-            h=h,
-            w=w,
-            d=d,
-            n=n,
-            border_pad=border_pad,
-            block_size=block_size,
-            num_warps=4,
-        )
-        ctx.save_for_backward(img_c, ddf_c)
-        ctx.border_pad = border_pad
+        with torch.cuda.device(img_c.device):
+            _triton_warp3d_fwd_kernel[grid](
+                img_c,
+                ddf_c,
+                out,
+                channels=channels,
+                h=h,
+                w=w,
+                d=d,
+                n=n,
+                border_pad=border_pad,
+                block_size=block_size,
+                num_warps=4,
+            )
         return out
 
     @staticmethod
+    def setup_context(ctx: Any, inputs: tuple[Any, ...], output: torch.Tensor) -> None:
+        """Save inputs and padding mode for backward and ``torch.func`` transforms.
+
+        Args:
+            ctx: Autograd context object.
+            inputs: Tuple ``(image, ddf, padding_mode)`` passed to :meth:`forward`.
+            output: Warped output tensor returned by :meth:`forward`.
+        """
+        image, ddf, padding_mode = inputs
+        ctx.save_for_backward(image, ddf)
+        ctx.border_pad = padding_mode == "border"
+
+    @staticmethod
     def backward(ctx: Any, grad_out: torch.Tensor) -> tuple[torch.Tensor | None, torch.Tensor | None, None]:
-        img_c, ddf_c = ctx.saved_tensors
+        """Compute gradients with respect to ``image`` and ``ddf``.
+
+        Uses the fused Triton backward kernel for ordinary first-order backward and falls
+        back to a differentiable PyTorch reference VJP when ``create_graph=True``.
+
+        Args:
+            ctx: Autograd context populated by :meth:`setup_context`.
+            grad_out: Upstream gradient tensor of shape ``(B, C, H, W, D)``.
+
+        Returns:
+            Tuple ``(grad_image, grad_ddf, None)`` where unneeded gradients are ``None``.
+        """
+        image, ddf = ctx.saved_tensors
         need_img, need_ddf = ctx.needs_input_grad[0], ctx.needs_input_grad[1]
         if not (need_img or need_ddf):
             return None, None, None
+        if torch.is_grad_enabled():
+            with torch.enable_grad():
+                py_out = _pytorch_warp_3d_ref(image, ddf, ctx.border_pad)
+                req_inputs = [t for t, need in ((image, need_img), (ddf, need_ddf)) if need]
+                grads = torch.autograd.grad(py_out, req_inputs, grad_outputs=grad_out, create_graph=True)
+            it = iter(grads)
+            return (next(it) if need_img else None), (next(it) if need_ddf else None), None
+
+        img_c = image.contiguous()
+        ddf_c = ddf.contiguous()
         go_c = grad_out.contiguous()
         batch_size, channels, h, w, d = img_c.shape
         n = h * w * d
@@ -370,32 +512,48 @@ class _TritonWarp3DFunction(torch.autograd.Function):
         grad_ddf = torch.empty_like(ddf_c) if need_ddf else ddf_c
         block_size = 256
         grid = ((n + block_size - 1) // block_size, batch_size)
-        _triton_warp3d_bwd_kernel[grid](
-            go_c,
-            img_c,
-            ddf_c,
-            grad_img_fp32,
-            grad_ddf,
-            channels=channels,
-            h=h,
-            w=w,
-            d=d,
-            n=n,
-            border_pad=ctx.border_pad,
-            need_img_grad=need_img,
-            need_ddf_grad=need_ddf,
-            block_size=block_size,
-            num_warps=4,
-        )
+        with torch.cuda.device(img_c.device):
+            _triton_warp3d_bwd_kernel[grid](
+                go_c,
+                img_c,
+                ddf_c,
+                grad_img_fp32,
+                grad_ddf,
+                channels=channels,
+                h=h,
+                w=w,
+                d=d,
+                n=n,
+                border_pad=ctx.border_pad,
+                need_img_grad=need_img,
+                need_ddf_grad=need_ddf,
+                block_size=block_size,
+                num_warps=4,
+            )
         grad_img = grad_img_fp32.to(img_c.dtype) if need_img else None
         return grad_img, (grad_ddf if need_ddf else None), None
 
 
 def can_use_triton_warp_3d(image: torch.Tensor, ddf: torch.Tensor, mode: str, padding_mode: str, jitter: bool) -> bool:
+    """Return whether ``(image, ddf)`` is eligible for the fused 3D Triton warp path.
+
+    Args:
+        image: Input image tensor expected to have shape ``(B, C, H, W, D)``.
+        ddf: Displacement field tensor in voxel coordinates of shape ``(B, 3, H, W, D)``.
+        mode: Native PyTorch interpolation mode string (only ``"bilinear"`` is supported).
+        padding_mode: Native PyTorch padding mode string (``"zeros"`` or ``"border"``).
+        jitter: Whether random sub-voxel jitter is enabled (not supported on Triton path).
+
+    Returns:
+        ``True`` if all runtime, shape, dtype, device, and option preconditions hold.
+    """
     return (
         HAS_TRITON
+        and _is_triton_runtime_ready()
         and not jitter
         and image.ndim == 5
+        and image.shape[0] > 0
+        and image.shape[1] > 0
         and image.is_cuda
         and ddf.is_cuda
         and image.device == ddf.device
@@ -406,8 +564,20 @@ def can_use_triton_warp_3d(image: torch.Tensor, ddf: torch.Tensor, mode: str, pa
         and image.shape[2] > 1
         and image.shape[3] > 1
         and image.shape[4] > 1
+        and not _is_batched_functorch_tensor(image)
+        and not _is_batched_functorch_tensor(ddf)
     )
 
 
 def triton_warp_3d(image: torch.Tensor, ddf: torch.Tensor, padding_mode: str) -> torch.Tensor:
+    """Apply the fused 3D trilinear Triton warp to ``image`` using voxel-unit ``ddf``.
+
+    Args:
+        image: Moving 5D CUDA volume with shape ``(B, C, H, W, D)``.
+        ddf: Dense displacement field in voxel units with shape ``(B, 3, H, W, D)``.
+        padding_mode: Boundary padding mode, either ``"zeros"`` or ``"border"``.
+
+    Returns:
+        Warped 5D volume with the same shape, dtype, device, and ``MetaTensor`` type as ``image``.
+    """
     return cast(torch.Tensor, _TritonWarp3DFunction.apply(image, ddf, padding_mode))
