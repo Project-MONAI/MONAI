@@ -1609,11 +1609,12 @@ def remove_small_objects(
     # back by multiplying the output by the input
     if not independent_channels:
         img_np = img_np > 0
+        out_np = morphology.remove_small_objects(img_np, min_size, connectivity)
     else:
         # if binary, convert to boolean, else int
         img_np = img_np.astype(bool if img_np.max() <= 1 else np.int32)
-
-    out_np = morphology.remove_small_objects(img_np, min_size, connectivity)
+        # process each channel separately, skimage would otherwise also connect voxels along the channel dimension
+        out_np = np.stack([morphology.remove_small_objects(c, min_size, connectivity) for c in img_np])
     out, *_ = convert_to_dst_type(out_np, img)
 
     # convert back by multiplying
