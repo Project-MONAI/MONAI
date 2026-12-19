@@ -475,20 +475,24 @@ class WSIReaderTests:
     class Tests(unittest.TestCase):
         backend = None
 
-        def tearDown(self):
-            """Force deterministic cleanup of any backend WSI handles.
-
-            ``LoadImage`` calls ``reader.read`` and then discards the returned
-            object after ``get_data`` (see ``monai/transforms/io/array.py``);
-            for WSI readers that object is a ``TiffFile`` / ``OpenSlide`` /
-            ``CuImage`` instance that owns an open file descriptor. Without
-            forcing a collection here, the temp TIFFs used by these tests
-            stay open long enough for the interpreter to emit
-            ``ResourceWarning: unclosed file ...``. Running ``gc.collect``
-            invokes the corresponding ``__del__`` finalizers, which all close
-            the underlying handle.
-            """
+        @classmethod
+        def tearDownClass(cls):
             gc.collect()
+            super().tearDownClass()
+
+        def tearDown(self):
+            """
+            Force deterministic cleanup of any backend WSI handles.
+
+            ``LoadImage`` calls ``reader.read`` and then discards the returned object after ``get_data``
+            (see ``monai/transforms/io/array.py``). For WSI readers that object is a ``TiffFile`` / ``OpenSlide`` /
+            ``CuImage`` instance that owns an open file descriptor. Without forcing a collection here, the temp TIFFs
+            used by these tests stay open long enough for the interpreter to emit
+            ``ResourceWarning: unclosed file ...``. Collecting the young generations invokes the corresponding
+            ``__del__`` finalizers, which will close the underlying handle; ``tearDownClass`` runs a full collection for
+            any other handles.
+            """
+            gc.collect(1)
 
         @parameterized.expand([TEST_CASE_WHOLE_0])
         def test_read_whole_image(self, file_path, level, expected_shape):
