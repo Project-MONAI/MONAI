@@ -603,4 +603,8 @@ def triton_warp_3d(image: torch.Tensor, ddf: torch.Tensor, padding_mode: str) ->
     Returns:
         Warped 5D volume with the same shape, dtype, device, and ``MetaTensor`` type as ``image``.
     """
+    if image is ddf:
+        # DVF2DDF passes one tensor as both inputs; torch.compile keeps only one slot's gradient
+        # for a Function input given twice, so hand the image slot a distinct view.
+        image = image.view_as(image)
     return cast(torch.Tensor, _TritonWarp3DFunction.apply(image, ddf, padding_mode))

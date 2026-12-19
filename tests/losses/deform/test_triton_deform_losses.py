@@ -248,6 +248,21 @@ class TestTritonDeformLosses3D(unittest.TestCase):
             assert x.grad is not None
             self.assertEqual(x.grad.device, dev1)
 
+    def test_losses_3d_torch_compile_grad(self) -> None:
+        """Reduced-loss gradients under ``torch.compile`` match eager (they must not come back zero)."""
+        device = torch.device("cuda:0")
+        pred = torch.randn(1, 3, 10, 11, 12, device=device, dtype=torch.float32)
+        for loss_cls in (DiffusionLoss, BendingEnergyLoss):
+            for reduction in ("mean", "sum"):
+                with self.subTest(loss=loss_cls.__name__, reduction=reduction):
+                    loss = loss_cls(reduction=reduction)
+                    x = pred.clone().requires_grad_(True)
+                    (g_eager,) = torch.autograd.grad(loss(x), x)
+                    torch._dynamo.reset()
+                    (g_comp,) = torch.autograd.grad(torch.compile(loss, backend="aot_eager")(x), x)
+                    self.assertGreater(g_eager.norm().item(), 0.0)
+                    torch.testing.assert_close(g_comp, g_eager, rtol=1e-4, atol=1e-7)
+
 
 if __name__ == "__main__":
     unittest.main()

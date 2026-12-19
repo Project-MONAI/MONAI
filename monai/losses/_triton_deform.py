@@ -85,6 +85,35 @@ def _preserve_meta(out: torch.Tensor, src_tensor: torch.Tensor) -> torch.Tensor:
     return out
 
 
+def _finish_reduction(
+    apply_fn: Any, pred: torch.Tensor, normalize: bool, reduction: str, out_dtype: torch.dtype
+) -> torch.Tensor:
+    """Run a fused loss Function and apply the ``mean`` scaling and output dtype outside it.
+
+    The autograd Functions return the raw FP32 sum (or the unreduced map) straight from the
+    kernel. Scaling and casting stay ordinary tracked ops: under ``torch.compile``, a Function
+    output derived from a kernel-written buffer through further ops is treated as
+    non-differentiable and its backward receives a zero gradient.
+
+    Args:
+        apply_fn: The ``Function.apply`` to call as ``apply_fn(pred, normalize, reduction)``.
+        pred: Input displacement field of shape ``(B, 3, H, W, D)``.
+        normalize: Whether spatial-size normalization is enabled.
+        reduction: Reduction mode (``"mean"``, ``"sum"``, or ``"none"``).
+        out_dtype: Dtype of the returned loss.
+
+    Returns:
+        The loss tensor, preserving ``MetaTensor`` metadata when present.
+    """
+    if reduction == "none":
+        return cast(torch.Tensor, apply_fn(pred, normalize, "none"))
+    out = cast(torch.Tensor, apply_fn(pred, normalize, "sum"))
+    if reduction == "mean":
+        b, c, h, w, d = pred.shape
+        out = out / float(b * c * (h - 2) * (w - 2) * (d - 2))
+    return _preserve_meta(out.to(out_dtype), pred)
+
+
 def _pytorch_diffusion_3d_ref(pred: torch.Tensor, normalize: bool, reduction: str) -> torch.Tensor:
     """Differentiable PyTorch reference 3D diffusion loss used for higher-order backward.
 
@@ -401,7 +430,7 @@ class _TritonDiffusionLoss3DFunction(torch.autograd.Function):
         grid = ((ni + block_size - 1) // block_size, batch_size * 3)
         with torch.cuda.device(pred_c.device):
             if reduce_flag:
-                out_buf = pred_c.new_zeros((1,), dtype=torch.float32)
+                out_buf = pred_c.new_zeros((), dtype=torch.float32)
                 _diffusion3d_fwd_kernel[grid](
                     pred_c,
                     out_buf,
@@ -426,8 +455,7 @@ class _TritonDiffusionLoss3DFunction(torch.autograd.Function):
                     block_size=block_size,
                     num_warps=4,
                 )
-                out = (out_buf.squeeze(0) / float(batch_size * 3 * ni)) if reduction == "mean" else out_buf.squeeze(0)
-                out = out.to(pred_c.dtype)
+                out = out_buf
             else:
                 out = pred_c.new_empty((batch_size, 3, hi, wi, di), dtype=pred_c.dtype)
                 _diffusion3d_fwd_kernel[grid](
@@ -489,7 +517,9 @@ class _TritonDiffusionLoss3DFunction(torch.autograd.Function):
         if torch.is_grad_enabled():
             with torch.enable_grad():
                 py_out = _pytorch_diffusion_3d_ref(pred, ctx.normalize, ctx.reduction)
-                (grad_in,) = torch.autograd.grad(py_out, pred, grad_outputs=grad_out, create_graph=True)
+                (grad_in,) = torch.autograd.grad(
+                    py_out.to(grad_out.dtype), pred, grad_outputs=grad_out, create_graph=True
+                )
             return grad_in, None, None
 
         pred_c = pred.contiguous()
@@ -583,7 +613,7 @@ def triton_diffusion_loss_3d(pred: torch.Tensor, normalize: bool, reduction: str
         Scalar loss tensor for ``"mean"``/``"sum"``, or shape ``(B, 3, H - 2, W - 2, D - 2)``
         for ``"none"``, preserving ``MetaTensor`` metadata when present.
     """
-    return cast(torch.Tensor, _TritonDiffusionLoss3DFunction.apply(pred, normalize, reduction))
+    return _finish_reduction(_TritonDiffusionLoss3DFunction.apply, pred, normalize, reduction, pred.dtype)
 
 
 # ============================================================================
@@ -1078,7 +1108,7 @@ class _TritonBendingEnergy3DFunction(torch.autograd.Function):
         grid = ((ni + block_size - 1) // block_size, batch_size * 3)
         with torch.cuda.device(pred_c.device):
             if reduce_flag:
-                out_buf = pred_c.new_zeros((1,), dtype=torch.float32)
+                out_buf = pred_c.new_zeros((), dtype=torch.float32)
                 _bending3d_fwd_kernel[grid](
                     pred_c,
                     out_buf,
@@ -1112,8 +1142,7 @@ class _TritonBendingEnergy3DFunction(torch.autograd.Function):
                     block_size=block_size,
                     num_warps=4,
                 )
-                out = (out_buf.squeeze(0) / float(batch_size * 3 * ni)) if reduction == "mean" else out_buf.squeeze(0)
-                out = out.to(out_dtype)
+                out = out_buf
             else:
                 out = pred_c.new_empty((batch_size, 3, hi, wi, di), dtype=out_dtype)
                 _bending3d_fwd_kernel[grid](
@@ -1184,7 +1213,9 @@ class _TritonBendingEnergy3DFunction(torch.autograd.Function):
         if torch.is_grad_enabled():
             with torch.enable_grad():
                 py_out = _pytorch_bending_3d_ref(pred, ctx.normalize, ctx.reduction)
-                (grad_in,) = torch.autograd.grad(py_out, pred, grad_outputs=grad_out, create_graph=True)
+                (grad_in,) = torch.autograd.grad(
+                    py_out.to(grad_out.dtype), pred, grad_outputs=grad_out, create_graph=True
+                )
             return grad_in, None, None
 
         pred_c = pred.contiguous()
@@ -1274,4 +1305,5 @@ def triton_bending_energy_3d(pred: torch.Tensor, normalize: bool, reduction: str
         Scalar loss tensor for ``"mean"``/``"sum"``, or shape ``(B, 3, H - 2, W - 2, D - 2)``
         for ``"none"``, preserving ``MetaTensor`` metadata when present.
     """
-    return cast(torch.Tensor, _TritonBendingEnergy3DFunction.apply(pred, normalize, reduction))
+    out_dtype = torch.float32 if normalize else pred.dtype
+    return _finish_reduction(_TritonBendingEnergy3DFunction.apply, pred, normalize, reduction, out_dtype)

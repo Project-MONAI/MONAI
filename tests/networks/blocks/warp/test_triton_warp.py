@@ -277,6 +277,28 @@ class TestTritonWarp3D(unittest.TestCase):
         self.assertEqual(img.grad.device, dev1)
         self.assertEqual(ddf.grad.device, dev1)
 
+    def test_dvf2ddf_3d_torch_compile_grad(self) -> None:
+        """Gradients through :class:`DVF2DDF` under ``torch.compile`` match eager.
+
+        DVF2DDF passes one tensor as both ``image`` and ``ddf``; compiled autograd must still
+        combine both input slots' gradients.
+        """
+        device = torch.device("cuda:0")
+        dvf = torch.randn(1, 3, 8, 9, 10, device=device, dtype=torch.float32) * 0.5
+        with mock.patch.object(warp_mod, "USE_COMPILED", False):
+            dvf2ddf = DVF2DDF(num_steps=2).to(device)
+
+            def fn(x: torch.Tensor) -> torch.Tensor:
+                return dvf2ddf(x).square().sum()
+
+            x = dvf.clone().requires_grad_(True)
+            with mock.patch.object(warp_mod, "triton_warp_3d", wraps=triton_warp_3d) as spy:
+                (g_eager,) = torch.autograd.grad(fn(x), x)
+                self.assertEqual(spy.call_count, 2)
+            torch._dynamo.reset()
+            (g_comp,) = torch.autograd.grad(torch.compile(fn, backend="aot_eager")(x), x)
+        torch.testing.assert_close(g_comp, g_eager, rtol=1e-4, atol=1e-6)
+
 
 if __name__ == "__main__":
     unittest.main()
