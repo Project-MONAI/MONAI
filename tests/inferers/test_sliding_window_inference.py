@@ -311,11 +311,12 @@ class TestSlidingWindowInference(unittest.TestCase):
         )(inputs, compute, t1, test2=t2)
         np.testing.assert_allclose(result.cpu().numpy(), expected, rtol=1e-4)
 
-    def test_multioutput(self):
+    @parameterized.expand([(None,), (2,)])
+    def test_multioutput(self, buffer_steps):
         device = "cuda" if torch.cuda.is_available() else "cpu:0"
         inputs = torch.arange(1 * 6 * 20 * 20, dtype=torch.float32, device=device).reshape((1, 6, 20, 20))
         roi_shape = (8, 8)
-        sw_batch_size = 10
+        sw_batch_size = 3  # Each buffered strip takes multiple predictor calls.
 
         def compute(data):
             return data + 1, data[:, ::3, ::2, ::2] + 2, data[:, ::2, ::4, ::2] + 3
@@ -326,49 +327,48 @@ class TestSlidingWindowInference(unittest.TestCase):
         expected = tuple(output.cpu().numpy() for output in compute(inputs))
         expected_dict = {key: output.cpu().numpy() for key, output in compute_dict(inputs).items()}
 
-        for buffer_steps in (None, 2):
-            result = sliding_window_inference(
-                inputs,
-                roi_shape,
-                sw_batch_size,
-                compute,
-                0.5,
-                "constant",
-                1.0,
-                "constant",
-                0.0,
-                device,
-                device,
-                has_tqdm,
-                None,
-                buffer_steps=buffer_steps,
-                buffer_dim=0,
-            )
-            result_dict = sliding_window_inference(
-                inputs,
-                roi_shape,
-                sw_batch_size,
-                compute_dict,
-                0.5,
-                "constant",
-                1.0,
-                "constant",
-                0.0,
-                device,
-                device,
-                has_tqdm,
-                None,
-                buffer_steps=buffer_steps,
-                buffer_dim=0,
-            )
-            self.assertIsInstance(result, tuple)
-            self.assertEqual(len(result), len(expected))
-            self.assertIsInstance(result_dict, dict)
-            self.assertEqual(set(result_dict), set(expected_dict))
-            for rr, ee in zip(result, expected):
-                np.testing.assert_allclose(rr.cpu().numpy(), ee, rtol=1e-4)
-            for rr in result_dict:
-                np.testing.assert_allclose(result_dict[rr].cpu().numpy(), expected_dict[rr], rtol=1e-4)
+        result = sliding_window_inference(
+            inputs,
+            roi_shape,
+            sw_batch_size,
+            compute,
+            0.5,
+            "constant",
+            1.0,
+            "constant",
+            0.0,
+            device,
+            device,
+            has_tqdm,
+            None,
+            buffer_steps=buffer_steps,
+            buffer_dim=0,
+        )
+        result_dict = sliding_window_inference(
+            inputs,
+            roi_shape,
+            sw_batch_size,
+            compute_dict,
+            0.5,
+            "constant",
+            1.0,
+            "constant",
+            0.0,
+            device,
+            device,
+            has_tqdm,
+            None,
+            buffer_steps=buffer_steps,
+            buffer_dim=0,
+        )
+        self.assertIsInstance(result, tuple)
+        self.assertEqual(len(result), len(expected))
+        self.assertIsInstance(result_dict, dict)
+        self.assertEqual(set(result_dict), set(expected_dict))
+        for rr, ee in zip(result, expected):
+            np.testing.assert_allclose(rr.cpu().numpy(), ee, rtol=1e-4)
+        for rr in result_dict:
+            np.testing.assert_allclose(result_dict[rr].cpu().numpy(), expected_dict[rr], rtol=1e-4)
 
         result = SlidingWindowInferer(
             roi_shape, sw_batch_size, overlap=0.5, mode="constant", cval=-1, progress=has_tqdm
