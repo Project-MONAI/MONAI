@@ -190,9 +190,27 @@ def _pytorch_bending_3d_ref(
 if HAS_TRITON:
 
     @triton.jit  # type: ignore[untyped-decorator]
+    def _sum_partials_kernel(part_ptr, out_ptr, count, block: tl.constexpr):  # type: ignore[no-untyped-def]
+        """Sum ``count`` FP32 block partials into ``out_ptr[0]`` in a fixed order.
+
+        Runs as a single program, so the result is bitwise reproducible (no atomics).
+
+        Args:
+            part_ptr: Pointer to ``count`` FP32 per-block partial sums.
+            out_ptr: Pointer to the 0-dim FP32 output.
+            count: Number of partials.
+            block: Lanes per loop step.
+        """
+        acc = tl.zeros([block], dtype=tl.float32)
+        for start in range(0, count, block):
+            offs = start + tl.arange(0, block)
+            acc += tl.load(part_ptr + offs, mask=offs < count, other=0.0)
+        tl.store(out_ptr, tl.sum(acc, axis=0))
+
+    @triton.jit  # type: ignore[untyped-decorator]
     def _diffusion3d_fwd_kernel(  # type: ignore[no-untyped-def]
         pred_ptr,  # [B, 3, H, W, D] contiguous
-        out_ptr,  # [1] fp32 (REDUCE) or [B, 3, H-2, W-2, D-2] (NONE)
+        out_ptr,  # [B * 3 * num_blocks] fp32 partials (REDUCE) or [B, 3, H-2, W-2, D-2] (NONE)
         h: tl.constexpr,
         w: tl.constexpr,
         d: tl.constexpr,
@@ -217,7 +235,7 @@ if HAS_TRITON:
 
         Args:
             pred_ptr: Pointer to contiguous 5D displacement field ``(B, 3, H, W, D)``.
-            out_ptr: Pointer to scalar FP32 accumulator ``(1,)`` when ``reduce_sum`` is
+            out_ptr: Pointer to FP32 per-block partial sums ``(B * 3 * num_blocks,)`` when ``reduce_sum`` is
                 ``True``, or unreduced buffer ``(B, 3, H - 2, W - 2, D - 2)`` otherwise.
             h: Spatial height ``H`` (> 2).
             w: Spatial width ``W`` (> 2).
@@ -230,7 +248,7 @@ if HAS_TRITON:
             wx0, wy0, wz0: Scaled squared axis weights ``0.25 * w_{0,d}^2`` for channel 0.
             wx1, wy1, wz1: Scaled squared axis weights ``0.25 * w_{1,d}^2`` for channel 1.
             wx2, wy2, wz2: Scaled squared axis weights ``0.25 * w_{2,d}^2`` for channel 2.
-            reduce_sum: Whether to atomically reduce into ``out_ptr[0]``.
+            reduce_sum: Whether to write one partial sum per program (summed afterwards in a fixed order).
             block_size: Number of interior voxels processed per program instance.
         """
         pid_n = tl.program_id(0)
@@ -273,7 +291,7 @@ if HAS_TRITON:
 
         if reduce_sum:
             blk_sum = tl.sum(tl.where(mask, e, 0.0), axis=0)
-            tl.atomic_add(out_ptr, blk_sum)
+            tl.store(out_ptr + bc64 * tl.num_programs(0) + pid_n, blk_sum)
         else:
             tl.store(out_ptr + bc64 * ni64 + i_idx, e, mask=mask)
 
@@ -442,10 +460,11 @@ class _TritonDiffusionLoss3DFunction(torch.autograd.Function):
         grid = ((ni + block_size - 1) // block_size, batch_size * 3)
         with torch.cuda.device(pred_c.device):
             if reduce_flag:
-                out_buf = pred_c.new_zeros((), dtype=torch.float32)
+                partials = pred_c.new_empty((batch_size * 3 * grid[0],), dtype=torch.float32)
+                out_buf = pred_c.new_empty((), dtype=torch.float32)
                 _diffusion3d_fwd_kernel[grid](
                     pred_c,
-                    out_buf,
+                    partials,
                     h=h,
                     w=w,
                     d=d,
@@ -467,6 +486,7 @@ class _TritonDiffusionLoss3DFunction(torch.autograd.Function):
                     block_size=block_size,
                     num_warps=4,
                 )
+                _sum_partials_kernel[(1,)](partials, out_buf, partials.numel(), block=1024, num_warps=4)
                 out = out_buf
             else:
                 out = pred_c.new_empty((batch_size, 3, hi, wi, di), dtype=pred_c.dtype)
@@ -583,9 +603,10 @@ class _TritonDiffusionLoss3DFunction(torch.autograd.Function):
 def can_use_triton_diffusion_3d(pred: torch.Tensor, reduction: str) -> bool:
     """Return whether ``pred`` is eligible for the fused 3D Triton ``DiffusionLoss`` path.
 
-    Routes FP16 inputs, low-precision CUDA autocast contexts, deterministic reduced
-    reductions, empty batches, and functorch ``vmap`` batched tensors to the PyTorch
-    fallback so precision, overflow, and determinism semantics match exactly.
+    Routes FP16 inputs, low-precision CUDA autocast contexts, empty batches, and functorch
+    ``vmap`` batched tensors to the PyTorch fallback so precision and overflow semantics
+    match exactly. All reductions are deterministic (block partials are summed in a fixed
+    order, and the backward uses no atomics), so deterministic mode stays on this path.
 
     Args:
         pred: Input displacement field tensor expected to have shape ``(B, 3, H, W, D)``.
@@ -603,7 +624,6 @@ def can_use_triton_diffusion_3d(pred: torch.Tensor, reduction: str) -> bool:
         and pred.dtype in (torch.float32, torch.bfloat16)
         and not (pred.dtype != torch.float32 and torch.is_autocast_enabled("cuda"))
         and reduction in ("mean", "sum", "none")
-        and not (reduction in ("mean", "sum") and torch.are_deterministic_algorithms_enabled())
         and pred.shape[2] > 2
         and pred.shape[3] > 2
         and pred.shape[4] > 2
@@ -638,7 +658,7 @@ if HAS_TRITON:
     @triton.jit  # type: ignore[untyped-decorator]
     def _bending3d_fwd_kernel(  # type: ignore[no-untyped-def]
         pred_ptr,  # [B, 3, H, W, D] contiguous
-        out_ptr,  # [1] fp32 (REDUCE) or [B, 3, H-2, W-2, D-2] (NONE)
+        out_ptr,  # [B * 3 * num_blocks] fp32 partials (REDUCE) or [B, 3, H-2, W-2, D-2] (NONE)
         h: tl.constexpr,
         w: tl.constexpr,
         d: tl.constexpr,
@@ -674,7 +694,7 @@ if HAS_TRITON:
 
         Args:
             pred_ptr: Pointer to contiguous 5D displacement field ``(B, 3, H, W, D)``.
-            out_ptr: Pointer to scalar FP32 accumulator ``(1,)`` when ``reduce_sum`` is
+            out_ptr: Pointer to FP32 per-block partial sums ``(B * 3 * num_blocks,)`` when ``reduce_sum`` is
                 ``True``, or unreduced buffer ``(B, 3, H - 2, W - 2, D - 2)`` otherwise.
             h: Spatial height ``H`` (> 2).
             w: Spatial width ``W`` (> 2).
@@ -690,7 +710,7 @@ if HAS_TRITON:
             wxy0, wxz0, wyz0: Scaled squared mixed partial weights ``0.125 * s^2`` for channel 0.
             wxy1, wxz1, wyz1: Scaled squared mixed partial weights ``0.125 * s^2`` for channel 1.
             wxy2, wxz2, wyz2: Scaled squared mixed partial weights ``0.125 * s^2`` for channel 2.
-            reduce_sum: Whether to atomically reduce into ``out_ptr[0]``.
+            reduce_sum: Whether to write one partial sum per program (summed afterwards in a fixed order).
             block_size: Number of interior voxels processed per program instance.
         """
         pid_n = tl.program_id(0)
@@ -755,7 +775,7 @@ if HAS_TRITON:
         e = wxx * dxx * dxx + wyy * dyy * dyy + wzz * dzz * dzz + wxy * dxy * dxy + wxz * dxz * dxz + wyz * dyz * dyz
 
         if reduce_sum:
-            tl.atomic_add(out_ptr, tl.sum(tl.where(mask, e, 0.0), axis=0))
+            tl.store(out_ptr + bc64 * tl.num_programs(0) + pid_n, tl.sum(tl.where(mask, e, 0.0), axis=0))
         else:
             tl.store(out_ptr + bc64 * ni64 + i_idx, e, mask=mask)
 
@@ -1121,10 +1141,11 @@ class _TritonBendingEnergy3DFunction(torch.autograd.Function):
         grid = ((ni + block_size - 1) // block_size, batch_size * 3)
         with torch.cuda.device(pred_c.device):
             if reduce_flag:
-                out_buf = pred_c.new_zeros((), dtype=torch.float32)
+                partials = pred_c.new_empty((batch_size * 3 * grid[0],), dtype=torch.float32)
+                out_buf = pred_c.new_empty((), dtype=torch.float32)
                 _bending3d_fwd_kernel[grid](
                     pred_c,
-                    out_buf,
+                    partials,
                     h=h,
                     w=w,
                     d=d,
@@ -1155,6 +1176,7 @@ class _TritonBendingEnergy3DFunction(torch.autograd.Function):
                     block_size=block_size,
                     num_warps=4,
                 )
+                _sum_partials_kernel[(1,)](partials, out_buf, partials.numel(), block=1024, num_warps=4)
                 out = out_buf
             else:
                 out = pred_c.new_empty((batch_size, 3, hi, wi, di), dtype=out_dtype)

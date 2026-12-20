@@ -184,7 +184,7 @@ class TestTritonDeformLosses3D(unittest.TestCase):
                 self.assertEqual(out.meta.get("custom_tag"), "lumir")
                 self.assertTrue(torch.allclose(out.affine, aff))
 
-            # 2. Deterministic mode routes mean/sum to fallback while keeping none on Triton
+            # 2. Deterministic mode keeps every reduction on Triton (no atomics in the losses)
             x_det = torch.randn(1, 3, 6, 7, 8, device=device)
             prev_det = torch.are_deterministic_algorithms_enabled()
             try:
@@ -192,9 +192,8 @@ class TestTritonDeformLosses3D(unittest.TestCase):
                 with mock.patch.object(deform_mod, spy_name, wraps=spy_fn) as spy:
                     loss_cls(reduction="mean")(x_det)
                     loss_cls(reduction="sum")(x_det)
-                    self.assertEqual(spy.call_count, 0)
                     loss_cls(reduction="none")(x_det)
-                    self.assertEqual(spy.call_count, 1)
+                    self.assertEqual(spy.call_count, 3)
             finally:
                 torch.use_deterministic_algorithms(prev_det)
 
@@ -286,6 +285,18 @@ class TestTritonDeformLosses3D(unittest.TestCase):
                 finally:
                     torch.set_default_dtype(previous)
                 self.assertTrue(torch.isfinite(g).all().item())
+
+    def test_losses_3d_reduced_values_bitwise_reproducible(self) -> None:
+        """Reduced loss values are bitwise identical across runs (no atomic accumulation order)."""
+        device = torch.device("cuda:0")
+        pred = torch.randn(2, 3, 40, 44, 48, device=device) * 2
+        for loss_cls in (DiffusionLoss, BendingEnergyLoss):
+            for reduction in ("mean", "sum"):
+                with self.subTest(loss=loss_cls.__name__, reduction=reduction):
+                    loss = loss_cls(reduction=reduction)
+                    first = loss(pred)
+                    for _ in range(10):
+                        self.assertTrue(torch.equal(loss(pred), first))
 
 
 if __name__ == "__main__":
