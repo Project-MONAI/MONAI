@@ -11,7 +11,6 @@
 
 from __future__ import annotations
 
-import itertools
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
@@ -199,14 +198,17 @@ def sliding_window_inference(
 
     num_win = len(slices)  # number of windows per image
     total_slices = num_win * batch_size  # total number of windows
-    windows_range: Iterable
+    batch_groups: Iterable[Iterable[range]]
     if not buffered:
         non_blocking = False
-        windows_range = range(0, total_slices, sw_batch_size)
+        window_starts = range(0, total_slices, sw_batch_size)
+        batch_groups = ((range(start, min(start + sw_batch_size, total_slices)),) for start in window_starts)
+        num_groups = len(window_starts)
     else:
-        slices, n_per_batch, b_slices, windows_range = _create_buffered_slices(
+        slices, n_per_batch, b_slices, batch_groups = _create_buffered_slices(
             slices, batch_size, sw_batch_size, buffer_dim, buffer_steps
         )
+        num_groups = len(b_slices)
         non_blocking, _ss = torch.cuda.is_available(), -1
         for x in b_slices[:n_per_batch]:
             if x[1] < _ss:  # detect overlapping slices
@@ -234,68 +236,83 @@ def sliding_window_inference(
     importance_map_ = convert_data_type(importance_map_, torch.Tensor, device=sw_device, dtype=compute_dtype)[0]
 
     # stores output and count map
-    output_image_list, count_map_list, sw_device_buffer, b_s, b_i = [], [], [], 0, 0  # type: ignore
-    # for each patch
-    for slice_g in tqdm(windows_range) if progress else windows_range:
-        slice_range = range(slice_g, min(slice_g + sw_batch_size, b_slices[b_s][0] if buffered else total_slices))
-        unravel_slice = [
-            [slice(idx // num_win, idx // num_win + 1), slice(None)] + list(slices[idx % num_win])
-            for idx in slice_range
-        ]
-        if sw_batch_size > 1:
-            win_data = torch.cat([inputs[ensure_tuple(win_slice)] for win_slice in unravel_slice]).to(sw_device)
-            if condition is not None:
-                win_condition = torch.cat([condition[ensure_tuple(win_slice)] for win_slice in unravel_slice]).to(
-                    sw_device
-                )
-                kwargs["condition"] = win_condition
-        else:
-            s0 = unravel_slice[0]
-            s0_idx = ensure_tuple(s0)
-
-            win_data = inputs[s0_idx].to(sw_device)
-            if condition is not None:
-                win_condition = condition[s0_idx].to(sw_device)
-                kwargs["condition"] = win_condition
-
-        if with_coord:
-            seg_prob_out = predictor(win_data, unravel_slice, *args, **kwargs)
-        else:
-            seg_prob_out = predictor(win_data, *args, **kwargs)
-        # convert seg_prob_out to tuple seg_tuple, this does not allocate new memory.
-        dict_keys, seg_tuple = _flatten_struct(seg_prob_out)
-        if process_fn:
-            seg_tuple, w_t = process_fn(seg_tuple, win_data, importance_map_)
-        else:
-            w_t = importance_map_
-        if len(w_t.shape) == num_spatial_dims:
-            w_t = w_t[None, None]
-        w_t = w_t.to(dtype=compute_dtype, device=sw_device)
+    output_image_list, count_map_list = [], []
+    # Each group fills one buffered strip, or writes one batch directly to the output.
+    for b_s, batch_group in enumerate(tqdm(batch_groups, total=num_groups) if progress else batch_groups):
+        sw_device_buffer: list[torch.Tensor] = []
+        buffer_scales: list[list[float]] = []
         if buffered:
             c_start, c_end = b_slices[b_s][1:]
-            if not sw_device_buffer:
-                k = seg_tuple[0].shape[1]  # len(seg_tuple) > 1 is currently ignored
-                sp_size = list(image_size)
-                sp_size[buffer_dim] = c_end - c_start
-                sw_device_buffer = [torch.zeros(size=[1, k, *sp_size], dtype=compute_dtype, device=sw_device)]
-            for p, s in zip(seg_tuple[0], unravel_slice):
-                offset = s[buffer_dim + 2].start - c_start
-                s[buffer_dim + 2] = slice(offset, offset + roi_size[buffer_dim])
-                s[0] = slice(0, 1)
-                sw_device_buffer[0][ensure_tuple(s)] += p * w_t
-            b_i += len(unravel_slice)
-            if b_i < b_slices[b_s][0]:
-                continue
-        else:
-            sw_device_buffer = list(seg_tuple)
+
+        for window_batch in batch_group:
+            unravel_slice = [
+                [slice(idx // num_win, idx // num_win + 1), slice(None)] + list(slices[idx % num_win])
+                for idx in window_batch
+            ]
+            if sw_batch_size > 1:
+                win_data = torch.cat([inputs[ensure_tuple(win_slice)] for win_slice in unravel_slice]).to(sw_device)
+                if condition is not None:
+                    win_condition = torch.cat([condition[ensure_tuple(win_slice)] for win_slice in unravel_slice]).to(
+                        sw_device
+                    )
+                    kwargs["condition"] = win_condition
+            else:
+                s0 = unravel_slice[0]
+                s0_idx = ensure_tuple(s0)
+
+                win_data = inputs[s0_idx].to(sw_device)
+                if condition is not None:
+                    win_condition = condition[s0_idx].to(sw_device)
+                    kwargs["condition"] = win_condition
+
+            if with_coord:
+                seg_prob_out = predictor(win_data, unravel_slice, *args, **kwargs)
+            else:
+                seg_prob_out = predictor(win_data, *args, **kwargs)
+            # convert seg_prob_out to tuple seg_tuple, this does not allocate new memory.
+            dict_keys, seg_tuple = _flatten_struct(seg_prob_out)
+            if process_fn:
+                seg_tuple, w_t = process_fn(seg_tuple, win_data, importance_map_)
+            else:
+                w_t = importance_map_
+            if len(w_t.shape) == num_spatial_dims:
+                w_t = w_t[None, None]
+            w_t = w_t.to(dtype=compute_dtype, device=sw_device)
+            if buffered:
+                if not sw_device_buffer:
+                    for seg in seg_tuple:
+                        seg_shape = seg.shape[2:]
+                        z_scale = [out_w_i / in_w_i for out_w_i, in_w_i in zip(seg_shape, roi_size)]
+                        sp_size = [int(size * scale) for size, scale in zip(image_size, z_scale)]
+                        sp_size[buffer_dim] = int((c_end - c_start) * z_scale[buffer_dim])
+                        sw_device_buffer.append(
+                            torch.zeros([1, seg.shape[1], *sp_size], dtype=compute_dtype, device=sw_device)
+                        )
+                        buffer_scales.append(z_scale)
+                for ss, seg in enumerate(seg_tuple):
+                    seg_shape = seg.shape[2:]
+                    w_t_ss = F.interpolate(w_t, seg_shape, mode=_nearest_mode) if seg_shape != roi_size else w_t
+                    for p, s in zip(seg, unravel_slice):
+                        output_slice = [slice(0, 1), slice(None)]
+                        for dim, scale in enumerate(buffer_scales[ss]):
+                            start = int(s[dim + 2].start * scale)
+                            stop = int(s[dim + 2].stop * scale)
+                            if dim == buffer_dim:
+                                start -= int(c_start * scale)
+                                stop -= int(c_start * scale)
+                            output_slice.append(slice(start, stop))
+                        sw_device_buffer[ss][ensure_tuple(output_slice)] += p * w_t_ss
+            else:
+                sw_device_buffer = list(seg_tuple)
 
         for ss in range(len(sw_device_buffer)):
             b_shape = sw_device_buffer[ss].shape
             seg_chns, seg_shape = b_shape[1], b_shape[2:]
-            z_scale = None
+            z_scale = buffer_scales[ss] if buffered else None
             if not buffered and seg_shape != roi_size:
                 z_scale = [out_w_i / float(in_w_i) for out_w_i, in_w_i in zip(seg_shape, roi_size)]
-                w_t = F.interpolate(w_t, seg_shape, mode=_nearest_mode)
+            weight_shape = tuple(int(size * scale) for size, scale in zip(roi_size, z_scale)) if z_scale else seg_shape
+            w_t_ss = w_t if weight_shape == roi_size else F.interpolate(w_t, weight_shape, mode=_nearest_mode)
             if len(output_image_list) <= ss:
                 output_shape = [batch_size, seg_chns]
                 output_shape += [int(_i * _z) for _i, _z in zip(image_size, z_scale)] if z_scale else list(image_size)
@@ -303,28 +320,25 @@ def sliding_window_inference(
                 new_tensor: Callable = torch.empty if non_blocking else torch.zeros  # type: ignore
                 output_image_list.append(new_tensor(output_shape, dtype=compute_dtype, device=device))
                 count_map_list.append(torch.zeros([1, 1] + output_shape[2:], dtype=compute_dtype, device=device))
-                w_t_ = w_t.to(device)
+                w_t_ = w_t_ss.to(device)
                 for __s in slices:
                     if z_scale is not None:
                         __s = tuple(slice(int(_si.start * z_s), int(_si.stop * z_s)) for _si, z_s in zip(__s, z_scale))
                     count_map_list[-1][(slice(None), slice(None), *__s)] += w_t_
             if buffered:
                 o_slice = [slice(None)] * len(inputs.shape)
-                o_slice[buffer_dim + 2] = slice(c_start, c_end)
+                o_slice[buffer_dim + 2] = slice(int(c_start * z_scale[buffer_dim]), int(c_end * z_scale[buffer_dim]))
                 img_b = b_s // n_per_batch  # image batch index
                 o_slice[0] = slice(img_b, img_b + 1)
                 o_slice_idx = ensure_tuple(o_slice)
                 if non_blocking:
-                    output_image_list[0][o_slice_idx].copy_(sw_device_buffer[0], non_blocking=non_blocking)
+                    output_image_list[ss][o_slice_idx].copy_(sw_device_buffer[ss], non_blocking=non_blocking)
                 else:
-                    output_image_list[0][o_slice_idx] += sw_device_buffer[0].to(device=device)
+                    output_image_list[ss][o_slice_idx] += sw_device_buffer[ss].to(device=device)
             else:
-                sw_device_buffer[ss] *= w_t
+                sw_device_buffer[ss] *= w_t_ss
                 sw_device_buffer[ss] = sw_device_buffer[ss].to(device)
                 _compute_coords(unravel_slice, z_scale, output_image_list[ss], sw_device_buffer[ss])
-        sw_device_buffer = []
-        if buffered:
-            b_s += 1
 
     if non_blocking:
         torch.cuda.current_stream().synchronize()
@@ -380,8 +394,10 @@ def _create_buffered_slices(slices, batch_size, sw_batch_size, buffer_dim, buffe
         s_s = slices_np[windows_range[_s - 1].stop % len(slices) if _s > 0 else 0, 0]
         s_e = slices_np[(_r.stop - 1) % len(slices), 1]
         b_slices.append((_r.stop, s_s, s_e))  # buffer index, slice start, slice end
-    windows_range = itertools.chain(*windows_range)  # type: ignore
-    return slices, n_per_batch, b_slices, windows_range
+    batch_groups = (
+        [range(start, min(start + sw_batch_size, strip.stop)) for start in strip] for strip in windows_range
+    )
+    return slices, n_per_batch, b_slices, batch_groups
 
 
 def _compute_coords(coords, z_scale, out, patch):
