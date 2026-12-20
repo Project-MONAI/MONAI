@@ -28,6 +28,13 @@ tensor, transforms whose operations can be described in terms of homogeneous tra
 immediately. Instead, they create a "pending operation", which is added to a list of operations that will be fused
 together and carried out at the point that they are required.
 
+.. important::
+
+    Lazy resampling requires :class:`monai.transforms.Compose` (or ``monai.transforms.execute_compose``) to evaluate
+    pending operations. It is **not** compatible with ``Compose`` implementations from other libraries (such as
+    ``torchvision.transforms.Compose``), which will neither fuse nor apply pending transforms, even when
+    :class:`monai.transforms.ApplyPending` is included in the pipeline.
+
 
 How Lazy Resampling changes preprocessing
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -43,6 +50,8 @@ With traditional resampling, found both in MONAI and many other preprocessing li
 of transforms and pass them to a ``Compose`` object, such as :class:`monai.transforms.compose.Compose`.
 
 Example::
+
+    from monai.transforms import Compose
 
     transforms = [
         Spacingd(keys=["img", "seg"], ...),
@@ -262,6 +271,11 @@ Using ``ApplyPending[d]``
 
 ``ApplyPending[d]`` causes all pending transforms to be executed before the following transform, regardless of whether
 the following transform is a lazy transform, or is configured to execute lazily.
+
+Note that ``ApplyPending[d]`` itself does not perform resampling; it relies on :class:`monai.transforms.Compose`
+(configured with ``lazy=True`` or ``lazy=None``) to detect the non-lazy transform and evaluate all pending operations.
+It will not apply pending transforms if called directly or used with a third-party ``Compose`` such as
+``torchvision.transforms.Compose``.
 
 
 ``ApplyPending`` Example:
