@@ -23,10 +23,10 @@ __all__ = ["AbsoluteVolumeDifferenceMetric", "compute_absolute_volume_difference
 
 class AbsoluteVolumeDifferenceMetric(CumulativeIterationMetric):
     """
-    Compute the Absolute Volume Difference (AVD) between predicted and ground-truth
+    Compute the absolute or signed volume difference between predicted and ground-truth
     segmentation masks.
 
-    AVD measures the absolute difference in the number of foreground voxels between
+    By default, the absolute volume difference (AVD) compares foreground voxel counts between
     prediction and ground truth, per class.  It is particularly useful for small-object
     segmentation (e.g. retinal fluid in OCT volumes) where Dice score is known to be
     overly sensitive to volume size and does not directly reflect volume discrepancies.
@@ -81,6 +81,10 @@ class AbsoluteVolumeDifferenceMetric(CumulativeIterationMetric):
             empty (zero voxels) are excluded from aggregation by setting their value
             to ``NaN``.  If ``False``, the raw absolute difference (equal to the
             predicted volume for that class) is returned.  Defaults to ``True``.
+        signed: if ``False`` (default), return the absolute volume difference.
+            If ``True``, subtract the ground-truth volume from the predicted volume.
+            Positive values indicate overestimation and negative values indicate
+            underestimation. Positive and negative errors can cancel when averaged.
     """
 
     def __init__(
@@ -123,7 +127,7 @@ class AbsoluteVolumeDifferenceMetric(CumulativeIterationMetric):
         self, reduction: MetricReduction | str | None = None
     ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         """
-        Execute reduction logic for the accumulated AVD values.
+        Reduce the accumulated volume differences.
 
         Args:
             reduction: optional override for the reduction mode set at construction.
@@ -145,9 +149,9 @@ def compute_absolute_volume_difference(
     signed: bool = False,
 ) -> torch.Tensor:
     """
-    Compute the Absolute Volume Difference (AVD) for a batch of segmentation predictions.
+    Compute absolute or signed volume differences for a batch of segmentation predictions.
 
-    AVD is defined per class as::
+    With ``signed=False``, the absolute volume difference (AVD) is defined per class as::
 
         AVD_c = | sum_{spatial}(y_pred_c) - sum_{spatial}(y_c) |
 
@@ -161,9 +165,14 @@ def compute_absolute_volume_difference(
         ignore_empty: if ``True``, entries where the ground-truth channel contains no
             foreground voxels are set to ``NaN`` so they are excluded during reduction.
             Defaults to ``True``.
+        signed: if ``False`` (default), return the absolute volume difference.
+            If ``True``, subtract the ground-truth volume from the predicted volume.
+            Positive values indicate overestimation and negative values indicate
+            underestimation. Positive and negative errors can cancel when averaged.
 
     Returns:
-        AVD per batch item and per class, shape ``[batch_size, num_classes]``.
+        Absolute or signed volume difference per batch item and per class,
+        shape ``[batch_size, num_classes]``.
 
     Raises:
         ValueError: when ``y_pred`` and ``y`` have different shapes.
