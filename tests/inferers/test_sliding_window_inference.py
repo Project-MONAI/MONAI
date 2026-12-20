@@ -1037,15 +1037,7 @@ class TestSlidingWindowStreamingSlab(unittest.TestCase):
 
         expected = sliding_window_inference(x, roi, 2, lambda p: p * 1.25 - 0.5, overlap=0.4)
         actual = sliding_window_inference(
-            x,
-            roi,
-            2,
-            compute,
-            overlap=0.4,
-            sw_device="cpu",
-            device="cpu",
-            streaming_slab=True,
-            slab_dim=1,
+            x, roi, 2, compute, overlap=0.4, sw_device="cpu", device="cpu", streaming_slab=True, slab_dim=1
         )
 
         self.assertTrue(predictor_devices)
