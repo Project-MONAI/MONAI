@@ -41,6 +41,8 @@ else:
 # channel, for the losses) in launch-grid Y. Larger inputs go to the PyTorch path.
 _MAX_VOLUME_VOXELS = 2**31 - 2**16  # headroom for the last block's out-of-range lanes
 _MAX_GRID_Y = 65535  # CUDA gridDim.y limit
+# Border clamps use float32(dim - 1), which is exact only up to 2**24.
+_MAX_AXIS_VOXELS = 2**24
 
 
 @lru_cache(maxsize=1)
@@ -435,7 +437,15 @@ if HAS_TRITON:
 
 
 class _TritonWarp3DFunction(torch.autograd.Function):
-    """Autograd wrapper around the fused 3D trilinear Triton warp kernels."""
+    """Autograd wrapper around the fused 3D trilinear Triton warp kernels.
+
+    Sampling coordinates are formed exactly as ``voxel + ddf`` in float32. At an exact
+    integer coordinate (e.g. a zero DDF) the trilinear weight has a kink, and the DDF
+    gradient uses the one-sided derivative from the cell ``[k, k + 1]``. Native
+    ``grid_sample`` and the ``create_graph`` reference round-trip through normalized
+    coordinates and may land just below ``k``, taking the derivative from ``[k - 1, k]``
+    instead. Both are valid subgradients; forward values are identical.
+    """
 
     @staticmethod
     def forward(image: torch.Tensor, ddf: torch.Tensor, padding_mode: str) -> torch.Tensor:
@@ -582,6 +592,7 @@ def can_use_triton_warp_3d(image: torch.Tensor, ddf: torch.Tensor, mode: str, pa
         and image.shape[3] > 1
         and image.shape[4] > 1
         and image.shape[2] * image.shape[3] * image.shape[4] <= _MAX_VOLUME_VOXELS
+        and max(image.shape[2:]) <= _MAX_AXIS_VOXELS
         # The image-gradient path accumulates with float atomics; leave deterministic mode
         # to native grid_sample, which applies PyTorch's own nondeterminism policy.
         and not (image.requires_grad and torch.are_deterministic_algorithms_enabled())

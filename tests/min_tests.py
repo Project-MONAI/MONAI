@@ -192,6 +192,8 @@ def run_testsuit():
         "test_torchvisiond",
         "test_transchex",
         "test_transformerblock",
+        "test_triton_deform_losses",
+        "test_triton_warp",
         "test_trt_compile",
         "test_unetr",
         "test_unetr_block",
