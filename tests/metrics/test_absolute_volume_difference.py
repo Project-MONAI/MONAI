@@ -18,6 +18,33 @@ import torch
 from monai.metrics import AbsoluteVolumeDifferenceMetric, compute_absolute_volume_difference
 
 
+class TestSignedVolumeDifference(unittest.TestCase):
+    def test_signed_3d(self):
+        target = torch.zeros(2, 1, 2, 2, 2)
+        target[:, :, 0] = 1
+        pred = target.clone()
+        pred[0, :, 1, 0] = 1
+        pred[1, :, 0, 0] = 0
+        expected = torch.tensor([[2.0], [-2.0]])
+        torch.testing.assert_close(compute_absolute_volume_difference(pred, target), expected.abs())
+        torch.testing.assert_close(compute_absolute_volume_difference(pred, target, signed=True), expected)
+        metric = AbsoluteVolumeDifferenceMetric(signed=True)
+        metric(pred[:1], target[:1])
+        metric(pred[1:], target[1:])
+        torch.testing.assert_close(metric.aggregate(reduction="none"), expected)
+        torch.testing.assert_close(metric.aggregate(), torch.zeros(1))
+        metric.reset()
+        metric(pred[:1], target[:1])
+        torch.testing.assert_close(metric.aggregate(), torch.tensor([2.0]))
+
+    def test_signed_empty(self):
+        target = torch.zeros(1, 1, 2, 2, 2)
+        pred = torch.ones_like(target)
+        self.assertTrue(compute_absolute_volume_difference(pred, target, signed=True).isnan().all())
+        result = compute_absolute_volume_difference(pred, target, signed=True, ignore_empty=False)
+        self.assertEqual(result.item(), 8)
+
+
 class TestComputeAbsoluteVolumeDifference(unittest.TestCase):
     """Tests for the standalone compute_absolute_volume_difference function."""
 
