@@ -223,8 +223,8 @@ class Compose(Randomizable, InvertibleTransform, LazyTransform):
         * True: Always perform lazy resampling if possible. This will ignore the ``lazy`` properties
           of the transform instances
 
-        Lazy resampling requires ``monai.transforms.Compose`` (or ``execute_compose``) to manage
-        and apply pending operations; it is not compatible with ``Compose`` implementations from
+        Lazy resampling requires ``monai.transforms.Compose`` (or ``monai.transforms.compose.execute_compose``)
+        to manage and apply pending operations; it is not compatible with ``Compose`` implementations from
         other libraries (such as ``torchvision.transforms.Compose``).
 
         Please see the :ref:`Lazy Resampling topic<lazy_resampling>` for more details of this feature
