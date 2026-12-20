@@ -512,7 +512,10 @@ class _TritonWarp3DFunction(torch.autograd.Function):
         """Compute gradients with respect to ``image`` and ``ddf``.
 
         Uses the fused Triton backward kernel for ordinary first-order backward and falls
-        back to a differentiable PyTorch reference VJP when ``create_graph=True``.
+        back to a differentiable PyTorch reference VJP when ``create_graph=True``, or when the
+        image needs a gradient while deterministic algorithms are enabled at backward time
+        (the Triton image gradient uses atomics; the reference applies PyTorch's own
+        nondeterminism policy: an error, or a warning with ``warn_only=True``).
 
         Args:
             ctx: Autograd context populated by :meth:`setup_context`.
@@ -525,7 +528,11 @@ class _TritonWarp3DFunction(torch.autograd.Function):
         need_img, need_ddf = ctx.needs_input_grad[0], ctx.needs_input_grad[1]
         if not (need_img or need_ddf):
             return None, None, None
-        if torch.is_grad_enabled():
+        create_graph = torch.is_grad_enabled()
+        # Deterministic mode may have been enabled after forward: the fused image gradient
+        # accumulates with atomics, so defer to native grid_sample's backward and its policy.
+        deterministic_img = need_img and torch.are_deterministic_algorithms_enabled()
+        if create_graph or deterministic_img:
             with torch.enable_grad():
                 # Differentiate through distinct aliases: DVF2DDF passes the same tensor as both
                 # ``image`` and ``ddf``, and grad w.r.t. that one tensor would return the total
@@ -534,7 +541,7 @@ class _TritonWarp3DFunction(torch.autograd.Function):
                 ddf_a = ddf.view_as(ddf)
                 py_out = _pytorch_warp_3d_ref(image_a, ddf_a, ctx.border_pad)
                 req_inputs = [t for t, need in ((image_a, need_img), (ddf_a, need_ddf)) if need]
-                grads = torch.autograd.grad(py_out, req_inputs, grad_outputs=grad_out, create_graph=True)
+                grads = torch.autograd.grad(py_out, req_inputs, grad_outputs=grad_out, create_graph=create_graph)
             it = iter(grads)
             return (next(it) if need_img else None), (next(it) if need_ddf else None), None
 

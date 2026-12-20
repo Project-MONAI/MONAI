@@ -328,6 +328,44 @@ class TestTritonWarp3D(unittest.TestCase):
             explained = torch._dynamo.explain(fn)(x)
         self.assertEqual(explained.graph_break_count, 0, explained.break_reasons)
 
+    def test_warp_3d_deterministic_enabled_after_forward(self) -> None:
+        """Deterministic mode turned on between forward and backward is honoured at backward time.
+
+        The Triton image gradient uses atomics, so backward defers to native ``grid_sample``:
+        it raises by default, and with ``warn_only=True`` it warns and returns native gradients.
+        """
+        device = torch.device("cuda:0")
+        img0 = torch.rand(1, 2, 8, 9, 10, device=device)
+        ddf0 = torch.randn(1, 3, 8, 9, 10, device=device) * 1.5
+        prev, prev_warn = (
+            torch.are_deterministic_algorithms_enabled(),
+            torch.is_deterministic_algorithms_warn_only_enabled(),
+        )
+        try:
+            with mock.patch.object(warp_mod, "USE_COMPILED", False):
+                warp = Warp(padding_mode="zeros")
+                img, ddf = img0.clone().requires_grad_(True), ddf0.clone().requires_grad_(True)
+                torch.use_deterministic_algorithms(False)
+                with mock.patch.object(warp_mod, "triton_warp_3d", wraps=triton_warp_3d) as spy:
+                    out = warp(img, ddf)
+                    self.assertEqual(spy.call_count, 1)
+                torch.use_deterministic_algorithms(True)
+                with self.assertRaisesRegex(RuntimeError, "deterministic"):
+                    torch.autograd.grad(out.sum(), (img, ddf))
+
+                torch.use_deterministic_algorithms(False)
+                out = warp(img, ddf)
+                torch.use_deterministic_algorithms(True, warn_only=True)
+                with self.assertWarnsRegex(UserWarning, "deterministic"):
+                    g_img, g_ddf = torch.autograd.grad(out.sum(), (img, ddf))
+                with mock.patch.object(warp_mod, "can_use_triton_warp_3d", return_value=False):
+                    ref = warp(img, ddf)
+                    r_img, r_ddf = torch.autograd.grad(ref.sum(), (img, ddf))
+            torch.testing.assert_close(g_img, r_img, rtol=1e-4, atol=1e-5)
+            torch.testing.assert_close(g_ddf, r_ddf, rtol=1e-4, atol=1e-5)
+        finally:
+            torch.use_deterministic_algorithms(prev, warn_only=prev_warn)
+
 
 if __name__ == "__main__":
     unittest.main()
