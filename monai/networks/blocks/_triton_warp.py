@@ -19,7 +19,6 @@ directly in registers and skipping ``atomicAdd`` image-gradient accumulation whe
 
 from __future__ import annotations
 
-from functools import lru_cache
 from typing import TYPE_CHECKING, Any, cast
 
 import torch
@@ -45,7 +44,14 @@ _MAX_GRID_Y = 65535  # CUDA gridDim.y limit
 _MAX_AXIS_VOXELS = 2**24
 
 
-@lru_cache(maxsize=1)
+_TRITON_RUNTIME_READY: bool | None = None
+
+
+# A per-process constant. Without the marker, Dynamo traces into Triton's driver selection on a
+# cold process and graph-breaks there; torch.compile(mode="reduce-overhead") (CUDA graphs) then
+# replays the fragmented graphs with wrong gradients. The marker is not honoured through an
+# ``lru_cache`` wrapper, hence the module-level cache.
+@torch.compiler.assume_constant_result  # type: ignore[untyped-decorator]
 def _is_triton_runtime_ready() -> bool:
     """Return whether Triton's active runtime driver can initialize on this host.
 
@@ -53,13 +59,17 @@ def _is_triton_runtime_ready() -> bool:
         ``True`` if Triton is installed and its active driver utilities initialize
         without error (e.g., required toolchain is present), ``False`` otherwise.
     """
-    if not HAS_TRITON:
-        return False
-    try:
-        _ = triton.runtime.driver.active.utils
-        return True
-    except Exception:
-        return False
+    global _TRITON_RUNTIME_READY
+    if _TRITON_RUNTIME_READY is None:
+        ready = False
+        if HAS_TRITON:
+            try:
+                _ = triton.runtime.driver.active.utils
+                ready = True
+            except Exception:
+                ready = False
+        _TRITON_RUNTIME_READY = ready
+    return _TRITON_RUNTIME_READY
 
 
 def _is_batched_functorch_tensor(tensor: torch.Tensor) -> bool:

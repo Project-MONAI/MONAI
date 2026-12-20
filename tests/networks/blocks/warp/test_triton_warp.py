@@ -299,6 +299,35 @@ class TestTritonWarp3D(unittest.TestCase):
             (g_comp,) = torch.autograd.grad(torch.compile(fn, backend="aot_eager")(x), x)
         torch.testing.assert_close(g_comp, g_eager, rtol=1e-4, atol=1e-6)
 
+    def test_torch_compile_cold_probe_no_graph_break(self) -> None:
+        """A cold runtime probe must not graph-break under ``torch.compile``.
+
+        The break fragmented the compiled graph, and ``mode="reduce-overhead"`` (CUDA graphs)
+        then replayed the fragments with wrong gradients.
+        """
+        from monai.losses import BendingEnergyLoss
+        from monai.losses import _triton_deform as tdeform
+        from monai.networks.blocks import _triton_warp as twarp
+
+        device = torch.device("cuda:0")
+        x = (torch.randn(1, 3, 8, 9, 10, device=device) * 0.5).requires_grad_(True)
+        mov = torch.rand(1, 1, 8, 9, 10, device=device)
+
+        with (
+            mock.patch.object(warp_mod, "USE_COMPILED", False),
+            mock.patch.object(twarp, "_TRITON_RUNTIME_READY", None),
+            mock.patch.object(tdeform, "_TRITON_RUNTIME_READY", None),
+        ):
+            dvf2ddf, warp, bending = DVF2DDF(num_steps=2), Warp(), BendingEnergyLoss()
+
+            def fn(dvf: torch.Tensor) -> torch.Tensor:
+                ddf = dvf2ddf(dvf)
+                return warp(mov, ddf).sum() + bending(ddf)
+
+            torch._dynamo.reset()
+            explained = torch._dynamo.explain(fn)(x)
+        self.assertEqual(explained.graph_break_count, 0, explained.break_reasons)
+
 
 if __name__ == "__main__":
     unittest.main()
