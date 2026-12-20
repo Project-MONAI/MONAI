@@ -444,7 +444,8 @@ class _TritonWarp3DFunction(torch.autograd.Function):
     gradient uses the one-sided derivative from the cell ``[k, k + 1]``. Native
     ``grid_sample`` and the ``create_graph`` reference round-trip through normalized
     coordinates and may land just below ``k``, taking the derivative from ``[k - 1, k]``
-    instead. Both are valid subgradients; forward values are identical.
+    instead. Both are valid subgradients. Forward values agree to within float rounding: the
+    native round-trip can move a coordinate by about 1 ulp (e.g. 0.99999994 instead of 1.0).
     """
 
     @staticmethod

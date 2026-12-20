@@ -114,13 +114,18 @@ def _finish_reduction(
     return _preserve_meta(out.to(out_dtype), pred)
 
 
-def _pytorch_diffusion_3d_ref(pred: torch.Tensor, normalize: bool, reduction: str) -> torch.Tensor:
+def _pytorch_diffusion_3d_ref(
+    pred: torch.Tensor, normalize: bool, reduction: str, factor_dtype: torch.dtype | None = None
+) -> torch.Tensor:
     """Differentiable PyTorch reference 3D diffusion loss used for higher-order backward.
 
     Args:
         pred: Input 5D displacement field of shape ``(B, 3, H, W, D)``.
         normalize: Whether to apply spatial-size normalization.
         reduction: Reduction mode (``"mean"``, ``"sum"``, or ``"none"``).
+        factor_dtype: Dtype of the normalization factors. The native loss builds them from
+            the default dtype at forward time; pass that dtype so a later default-dtype
+            change cannot alter (or overflow) them in the backward pass.
 
     Returns:
         Diffusion loss tensor matching :class:`monai.losses.DiffusionLoss`.
@@ -129,7 +134,8 @@ def _pytorch_diffusion_3d_ref(pred: torch.Tensor, normalize: bool, reduction: st
 
     first_order = [spatial_gradient(pred, dim) for dim in range(2, 5)]
     if normalize:
-        spatial_dims = torch.tensor(pred.shape, device=pred.device)[2:].reshape((1, -1, 1, 1, 1))
+        dtype = torch.get_default_dtype() if factor_dtype is None else factor_dtype
+        spatial_dims = torch.tensor(pred.shape, device=pred.device, dtype=dtype)[2:].reshape((1, -1, 1, 1, 1))
     diffusion = torch.tensor(0.0, device=pred.device)
     for dim_1, g in enumerate(first_order, start=2):
         if normalize:
@@ -142,13 +148,18 @@ def _pytorch_diffusion_3d_ref(pred: torch.Tensor, normalize: bool, reduction: st
     return diffusion
 
 
-def _pytorch_bending_3d_ref(pred: torch.Tensor, normalize: bool, reduction: str) -> torch.Tensor:
+def _pytorch_bending_3d_ref(
+    pred: torch.Tensor, normalize: bool, reduction: str, factor_dtype: torch.dtype | None = None
+) -> torch.Tensor:
     """Differentiable PyTorch reference 3D bending energy used for higher-order backward.
 
     Args:
         pred: Input 5D displacement field of shape ``(B, 3, H, W, D)``.
         normalize: Whether to apply spatial-size normalization.
         reduction: Reduction mode (``"mean"``, ``"sum"``, or ``"none"``).
+        factor_dtype: Dtype of the normalization factors. The native loss builds them from
+            the default dtype at forward time; pass that dtype so a later default-dtype
+            change cannot alter (or overflow) them in the backward pass.
 
     Returns:
         Bending energy loss tensor matching :class:`monai.losses.BendingEnergyLoss`.
@@ -156,7 +167,8 @@ def _pytorch_bending_3d_ref(pred: torch.Tensor, normalize: bool, reduction: str)
     from monai.losses.deform import spatial_gradient_squared
 
     if normalize:
-        spatial_dims = torch.tensor(pred.shape, device=pred.device)[2:].reshape((1, -1, 1, 1, 1))
+        dtype = torch.get_default_dtype() if factor_dtype is None else factor_dtype
+        spatial_dims = torch.tensor(pred.shape, device=pred.device, dtype=dtype)[2:].reshape((1, -1, 1, 1, 1))
     energy = torch.tensor(0.0, device=pred.device)
     for dim_1 in range(2, 5):
         d2 = spatial_gradient_squared(pred, dim_1, dim_1)
@@ -497,6 +509,7 @@ class _TritonDiffusionLoss3DFunction(torch.autograd.Function):
         ctx.save_for_backward(pred)
         ctx.normalize = normalize
         ctx.reduction = reduction
+        ctx.factor_dtype = torch.get_default_dtype()
 
     @staticmethod
     def backward(ctx: Any, grad_out: torch.Tensor) -> tuple[torch.Tensor | None, None, None]:
@@ -516,7 +529,7 @@ class _TritonDiffusionLoss3DFunction(torch.autograd.Function):
         (pred,) = ctx.saved_tensors
         if torch.is_grad_enabled():
             with torch.enable_grad():
-                py_out = _pytorch_diffusion_3d_ref(pred, ctx.normalize, ctx.reduction)
+                py_out = _pytorch_diffusion_3d_ref(pred, ctx.normalize, ctx.reduction, ctx.factor_dtype)
                 (grad_in,) = torch.autograd.grad(
                     py_out.to(grad_out.dtype), pred, grad_outputs=grad_out, create_graph=True
                 )
@@ -1193,6 +1206,7 @@ class _TritonBendingEnergy3DFunction(torch.autograd.Function):
         ctx.save_for_backward(pred)
         ctx.normalize = normalize
         ctx.reduction = reduction
+        ctx.factor_dtype = torch.get_default_dtype()
 
     @staticmethod
     def backward(ctx: Any, grad_out: torch.Tensor) -> tuple[torch.Tensor | None, None, None]:
@@ -1212,7 +1226,7 @@ class _TritonBendingEnergy3DFunction(torch.autograd.Function):
         (pred,) = ctx.saved_tensors
         if torch.is_grad_enabled():
             with torch.enable_grad():
-                py_out = _pytorch_bending_3d_ref(pred, ctx.normalize, ctx.reduction)
+                py_out = _pytorch_bending_3d_ref(pred, ctx.normalize, ctx.reduction, ctx.factor_dtype)
                 (grad_in,) = torch.autograd.grad(
                     py_out.to(grad_out.dtype), pred, grad_outputs=grad_out, create_graph=True
                 )

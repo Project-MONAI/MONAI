@@ -263,6 +263,30 @@ class TestTritonDeformLosses3D(unittest.TestCase):
                     self.assertGreater(g_eager.norm().item(), 0.0)
                     torch.testing.assert_close(g_comp, g_eager, rtol=1e-4, atol=1e-7)
 
+    def test_losses_3d_create_graph_default_dtype_change(self) -> None:
+        """Normalization factors in the ``create_graph`` backward come from forward time.
+
+        Changing the default dtype to FP16 between forward and backward must not rebuild the
+        factors in FP16 (``512**2 / 3`` and ``262144 / 3`` overflow there), matching the native
+        losses, whose graph keeps the forward-time factors.
+        """
+        device = torch.device("cuda:0")
+        cases = (
+            (BendingEnergyLoss(normalize=True), (1, 3, 3, 3, 512)),
+            (DiffusionLoss(normalize=True), (1, 3, 3, 3, 262144)),
+        )
+        for loss, shape in cases:
+            with self.subTest(loss=type(loss).__name__):
+                x = torch.zeros(shape, device=device, requires_grad=True)
+                out = loss(x)
+                previous = torch.get_default_dtype()
+                torch.set_default_dtype(torch.float16)
+                try:
+                    (g,) = torch.autograd.grad(out, x, create_graph=True)
+                finally:
+                    torch.set_default_dtype(previous)
+                self.assertTrue(torch.isfinite(g).all().item())
+
 
 if __name__ == "__main__":
     unittest.main()
