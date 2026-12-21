@@ -1,0 +1,70 @@
+navigation:
+  - section: "Feature highlights"
+    contents:
+      - section: "What's New"
+        path: ./latest/pages/whatsnew.mdx
+        contents:
+          - page: "What's new in 1.6.2 \U0001F389\U0001F389"
+            path: ./latest/pages/whatsnew_1_6_2.mdx
+          - page: "What's new in 1.6.1"
+            path: ./latest/pages/whatsnew_1_6_1.mdx
+          - page: "What's new in 1.6.0"
+            path: ./latest/pages/whatsnew_1_6.mdx
+          - page: "What's new in 1.5.2"
+            path: ./latest/pages/whatsnew_1_5_2.mdx
+          - page: "What's new in 1.5.1"
+            path: ./latest/pages/whatsnew_1_5_1.mdx
+          - page: "What's new in 1.5"
+            path: ./latest/pages/whatsnew_1_5.mdx
+          - page: "What's new in 1.4"
+            path: ./latest/pages/whatsnew_1_4.mdx
+          - page: "What's new in 1.3"
+            path: ./latest/pages/whatsnew_1_3.mdx
+          - page: "What's new in 1.2"
+            path: ./latest/pages/whatsnew_1_2.mdx
+          - page: "What's new in 1.1"
+            path: ./latest/pages/whatsnew_1_1.mdx
+          - page: "What's new in 1.0"
+            path: ./latest/pages/whatsnew_1_0.mdx
+          - page: "What's new in 0.9"
+            path: ./latest/pages/whatsnew_0_9.mdx
+          - page: "What's new in 0.8"
+            path: ./latest/pages/whatsnew_0_8.mdx
+          - page: "What's new in 0.7"
+            path: ./latest/pages/whatsnew_0_7.mdx
+          - page: "What's new in 0.6"
+            path: ./latest/pages/whatsnew_0_6.mdx
+          - page: "What's new in 0.5"
+            path: ./latest/pages/whatsnew_0_5.mdx
+      - section: "Highlights"
+        path: ./latest/pages/highlights.mdx
+        contents:
+          - page: "Modules"
+            path: ./latest/pages/modules.mdx
+          - page: "Research and Application Highlights"
+            path: ./latest/pages/applications.mdx
+  - section: "Installation"
+    contents:
+      - page: "Installation Guide"
+        path: ./latest/pages/installation.mdx
+  - section: "Precision and Accelerating"
+    contents:
+      - page: "Precision and Accelerating"
+        path: ./latest/pages/precision_accelerating.mdx
+  - section: "Contributing"
+    contents:
+      - page: "Development"
+        path: ./latest/pages/contrib.mdx
+  - section: "Specifications"
+    contents:
+      - section: "Bundle"
+        path: ./latest/pages/bundle_intro.mdx
+        contents:
+          - page: "MONAI Bundle Specification"
+            path: ./latest/pages/mb_specification.mdx
+          - page: "MONAI Bundle Configuration"
+            path: ./latest/pages/config_syntax.mdx
+          - page: "MONAI Bundle Properties"
+            path: ./latest/pages/mb_properties.mdx
+      - page: "Lazy Resampling"
+        path: ./latest/pages/lazy_resampling.mdx
