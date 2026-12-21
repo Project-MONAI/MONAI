@@ -909,6 +909,9 @@ class PydicomReader(ImageReader):
         metadata = self._get_meta_dict(img)
         n_classes = len(img.SegmentSequence)
         array_data = self._get_array_data(img, filename)
+        if array_data.ndim == 2:
+            # pydicom omits the frame axis for a single frame. Segment indexing expects it first.
+            array_data = array_data[None, ...]
         spatial_shape = list(array_data.shape)
         spatial_shape[0] = spatial_shape[0] // n_classes
 
