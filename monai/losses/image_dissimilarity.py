@@ -73,14 +73,20 @@ class LocalNormalizedCrossCorrelationLoss(_Loss):
             - ``"none"``: no reduction will be applied.
             - ``"mean"``: the sum of the output will be divided by the number of elements in the output.
             - ``"sum"``: the output will be summed.
-        smooth_nr: a small constant added to the numerator to avoid nan.
-        smooth_dr: a small constant added to the denominator to avoid nan.
+        smooth_nr: a non-negative constant added to the numerator to avoid nan.
+        smooth_dr: a positive constant used both as a minimum local variance threshold
+            (windows with raw variance ``<= smooth_dr`` contribute zero) and as a denominator
+            floor to avoid division by zero.
 
     Returns:
         torch.Tensor: The computed loss value. The output range is approximately [-1, 0], where:
             - Values closer to -1 indicate higher correlation (better match)
             - Values closer to 0 indicate lower correlation (worse match)
             - This loss should be **minimized** during optimization
+
+    Raises:
+        ValueError: When ``smooth_nr`` is non-finite or negative, or ``smooth_dr`` is non-finite
+            or non-positive.
 
     Note:
         The implementation computes the squared normalized cross-correlation coefficient
@@ -120,6 +126,10 @@ class LocalNormalizedCrossCorrelationLoss(_Loss):
 
         self.smooth_nr = float(smooth_nr)
         self.smooth_dr = float(smooth_dr)
+        if not math.isfinite(self.smooth_nr) or self.smooth_nr < 0.0:
+            raise ValueError(f"smooth_nr must be a finite non-negative number, got {self.smooth_nr}")
+        if not math.isfinite(self.smooth_dr) or self.smooth_dr <= 0.0:
+            raise ValueError(f"smooth_dr must be a finite positive number, got {self.smooth_dr}")
 
     def get_kernel_vol(self) -> torch.Tensor:
         assert self.kernel is not None
@@ -141,39 +151,123 @@ class LocalNormalizedCrossCorrelationLoss(_Loss):
         if target.shape != pred.shape:
             raise ValueError(f"ground truth has differing shape ({target.shape}) from pred ({pred.shape})")
 
-        t2, p2, tp = target * target, pred * pred, target * pred
+        # Promote to the common dtype of both inputs and upgrade half-precision to float32 before
+        # squaring and summing so large voxels (e.g. >=256 in float16) and float64 targets do not
+        # overflow inside the window moments.
+        output_dtype = pred.dtype
+        supports_float64 = pred.device.type != "mps"
+        common_dtype = torch.result_type(pred, target)
+        calc_dtype = torch.float32 if common_dtype in (torch.float16, torch.bfloat16) else common_dtype
+        pred_c = pred.to(dtype=calc_dtype)
+        target_c = target.to(dtype=calc_dtype)
+
+        # For extreme-magnitude float32 channels (where squaring or backward variance gradients can
+        # overflow/underflow), widen to float64 on devices that support it so small windows inside
+        # high-dynamic-range channels are preserved; on MPS (no float64), fall back to exact
+        # detached power-of-two channel scaling.
+        spatial_dims = tuple(range(2, pred_c.ndim))
+        p_exp: torch.Tensor | None = None
+        t_exp: torch.Tensor | None = None
+        pred_s = pred_c
+        target_s = target_c
+        if pred_c.numel() > 0:
+            p_max = pred_c.detach().abs().amax(dim=spatial_dims, keepdim=True)
+            t_max = target_c.detach().abs().amax(dim=spatial_dims, keepdim=True)
+            if calc_dtype == torch.float32:
+                p_extreme = torch.isfinite(p_max) & ((p_max > 1e16) | ((p_max > 0) & (p_max <= 1e-10)))
+                t_extreme = torch.isfinite(t_max) & ((t_max > 1e16) | ((t_max > 0) & (t_max <= 1e-10)))
+                if bool((p_extreme | t_extreme).any()):
+                    if supports_float64:
+                        calc_dtype = torch.float64
+                        pred_s = pred_c.to(dtype=calc_dtype)
+                        target_s = target_c.to(dtype=calc_dtype)
+                    else:
+                        _, p_raw_exp = torch.frexp(p_max)
+                        _, t_raw_exp = torch.frexp(t_max)
+                        p_exp = torch.where(p_extreme, p_raw_exp.clamp(-120, 120), 0)
+                        t_exp = torch.where(t_extreme, t_raw_exp.clamp(-120, 120), 0)
+                        pred_s = pred_c * torch.ldexp(torch.ones_like(p_max), -p_exp)
+                        target_s = target_c * torch.ldexp(torch.ones_like(t_max), -t_exp)
+
         assert self.kernel is not None
         assert self.kernel_vol is not None
-        kernel, kernel_vol = self.kernel.to(pred), self.kernel_vol.to(pred)
+        kernel = self.kernel.to(device=pred.device, dtype=calc_dtype)
+        kernel_vol = self.kernel_vol.to(device=pred.device, dtype=calc_dtype)
         kernels = [kernel] * self.ndim
-        # sum over kernel
-        t_sum = separable_filtering(target, kernels=kernels)
-        p_sum = separable_filtering(pred, kernels=kernels)
-        t2_sum = separable_filtering(t2, kernels=kernels)
-        p2_sum = separable_filtering(p2, kernels=kernels)
-        tp_sum = separable_filtering(tp, kernels=kernels)
 
-        # average over kernel
-        t_avg = t_sum / kernel_vol
-        p_avg = p_sum / kernel_vol
+        with torch.autocast(device_type=pred.device.type, enabled=False):
+            t2, p2, tp = target_s * target_s, pred_s * pred_s, target_s * pred_s
+            # sum over kernel
+            t_sum = separable_filtering(target_s, kernels=kernels)
+            p_sum = separable_filtering(pred_s, kernels=kernels)
+            t2_sum = separable_filtering(t2, kernels=kernels)
+            p2_sum = separable_filtering(p2, kernels=kernels)
+            tp_sum = separable_filtering(tp, kernels=kernels)
 
-        # normalized cross correlation between t and p
-        # sum[(t - mean[t]) * (p - mean[p])] / std[t] / std[p]
-        # denoted by num / denom
-        # assume we sum over N values
-        # num = sum[t * p - mean[t] * p - t * mean[p] + mean[t] * mean[p]]
-        #     = sum[t*p] - sum[t] * sum[p] / N * 2 + sum[t] * sum[p] / N
-        #     = sum[t*p] - sum[t] * sum[p] / N
-        #     = sum[t*p] - sum[t] * mean[p] = cross
-        # the following is actually squared ncc
-        cross = tp_sum - p_avg * t_sum
-        t_var = torch.max(
-            t2_sum - t_avg * t_sum, torch.as_tensor(self.smooth_dr, dtype=t2_sum.dtype, device=t2_sum.device)
-        )
-        p_var = torch.max(
-            p2_sum - p_avg * p_sum, torch.as_tensor(self.smooth_dr, dtype=p2_sum.dtype, device=p2_sum.device)
-        )
-        ncc: torch.Tensor = (cross * cross + self.smooth_nr) / (t_var * p_var)
+            # average over kernel
+            t_avg = t_sum / kernel_vol
+            p_avg = p_sum / kernel_vol
+
+            # normalized cross correlation between t and p
+            # sum[(t - mean[t]) * (p - mean[p])] / std[t] / std[p]
+            # denoted by num / denom
+            # assume we sum over N values
+            # num = sum[t * p - mean[t] * p - t * mean[p] + mean[t] * mean[p]]
+            #     = sum[t*p] - sum[t] * sum[p] / N * 2 + sum[t] * sum[p] / N
+            #     = sum[t*p] - sum[t] * sum[p] / N
+            #     = sum[t*p] - sum[t] * mean[p] = cross
+            # the following is actually squared ncc
+            cross = tp_sum - p_avg * t_sum
+            t_var_raw = t2_sum - t_avg * t_sum
+            p_var_raw = p2_sum - p_avg * p_sum
+            log_dtype = torch.float64 if supports_float64 else torch.float32
+            two_log2 = 2.0 * math.log(2.0)
+            if p_exp is None or t_exp is None:
+                valid = (t_var_raw > self.smooth_dr) & (p_var_raw > self.smooth_dr)
+            else:
+                log_dr = math.log(self.smooth_dr)
+                log_min = torch.finfo(log_dtype).tiny
+                t_log_var = torch.log(t_var_raw.detach().to(log_dtype).clamp_min(log_min)) + two_log2 * t_exp.to(
+                    log_dtype
+                )
+                p_log_var = torch.log(p_var_raw.detach().to(log_dtype).clamp_min(log_min)) + two_log2 * p_exp.to(
+                    log_dtype
+                )
+                valid = (t_var_raw > 0) & (p_var_raw > 0) & (t_log_var > log_dr) & (p_log_var > log_dr)
+            # Mask invalid windows to safe values before sqrt/division so autograd never differentiates
+            # through a zero denominator. Normalize via standard deviations (larger first) to prevent
+            # intermediate overflow on unequal-scale inputs and product underflow for tiny smooth_dr.
+            zeros = torch.zeros_like(cross)
+            ones = torch.ones_like(t_var_raw)
+            t_var = torch.where(valid, t_var_raw, ones)
+            p_var = torch.where(valid, p_var_raw, ones)
+            cross_safe = torch.where(valid, cross, zeros)
+            t_std = torch.sqrt(t_var)
+            p_std = torch.sqrt(p_var)
+            std_hi = torch.maximum(t_std, p_std)
+            std_lo = torch.minimum(t_std, p_std)
+            corr = (cross_safe / std_hi) / std_lo
+            ncc_valid = corr * corr
+            if self.smooth_nr != 0.0:
+                # Guard smooth_nr / (t_var_unscaled * p_var_unscaled) in log space (device-safe
+                # dtype so MPS never casts to float64) so tiny valid variances never overflow to inf
+                # (which yields 0 * inf = NaN gradients through clamp). Whenever t_var_unscaled *
+                # p_var_unscaled <= smooth_nr, the clamped squared NCC is identically 1.0 with zero
+                # gradient.
+                if p_exp is None or t_exp is None:
+                    log_nr_scaled = torch.tensor(math.log(self.smooth_nr), device=pred.device, dtype=log_dtype)
+                else:
+                    log_nr_scaled = math.log(self.smooth_nr) - two_log2 * (t_exp.to(log_dtype) + p_exp.to(log_dtype))
+                nr_dom = (
+                    torch.log(t_var.detach().to(log_dtype)) + torch.log(p_var.detach().to(log_dtype))
+                ) <= log_nr_scaled
+                log_nr_safe = torch.where(nr_dom, torch.zeros_like(log_nr_scaled), log_nr_scaled)
+                sqrt_nr = torch.exp(0.5 * log_nr_safe).to(dtype=calc_dtype)
+                nr_hi = torch.where(nr_dom, ones, std_hi)
+                nr_lo = torch.where(nr_dom, ones, std_lo)
+                nr_sqrt = (sqrt_nr / nr_hi) / nr_lo
+                ncc_valid = torch.where(nr_dom, ones, ncc_valid + nr_sqrt * nr_sqrt)
+            ncc: torch.Tensor = torch.where(valid, torch.clamp(ncc_valid, max=1.0), zeros).to(output_dtype)
 
         if self.reduction == LossReduction.SUM.value:
             return torch.sum(ncc).neg()  # sum over the batch, channel and spatial ndims
