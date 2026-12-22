@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import math
 import unittest
 
 import numpy as np
@@ -59,13 +60,27 @@ for p in TEST_NDARRAYS:
     expected_3d = [[0.9, 45, 45, 45], [0.7, 25, 25, 25]]
     TESTS.append([{"spatial_dims": 3, "prob_threshold": 0.5, "box_size": (10, 10, 10)}, probs_map_3d, expected_3d])
 
+    # smoothing must remove an isolated high value and find the center of a 9-pixel wide block along every axis
+    for spatial_dims in (2, 3):
+        probs_map_smooth = p(np.zeros([40] * spatial_dims))
+        probs_map_smooth[(5,) * spatial_dims] = 0.95
+        probs_map_smooth[(slice(20, 29),) * spatial_dims] = 0.9
+        expected_smooth = [[0.9 * math.erf(4.5 / (2.0 * math.sqrt(2.0))) ** spatial_dims] + [24] * spatial_dims]
+        TESTS.append([{"spatial_dims": spatial_dims, "sigma": 2.0}, probs_map_smooth, expected_smooth])
+
+        # integer maps must be smoothed in floating point
+        probs_map_int = p(np.zeros([40] * spatial_dims, dtype=np.uint8))
+        probs_map_int[(slice(20, 29),) * spatial_dims] = 200
+        expected_int = [[200 * math.erf(4.5 / (2.0 * math.sqrt(2.0))) ** spatial_dims] + [24] * spatial_dims]
+        TESTS.append([{"spatial_dims": spatial_dims, "sigma": 2.0, "prob_threshold": 127}, probs_map_int, expected_int])
+
 
 class TestProbNMS(unittest.TestCase):
     @parameterized.expand(TESTS)
     def test_output(self, class_args, probs_map, expected):
         nms = ProbNMS(**class_args)
         output = nms(probs_map)
-        assert_allclose(output, expected)
+        assert_allclose(output, expected, rtol=1e-5)  # smoothing is computed in float32
 
 
 if __name__ == "__main__":
