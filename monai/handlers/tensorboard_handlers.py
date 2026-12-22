@@ -334,6 +334,7 @@ class TensorBoardImageHandler(TensorBoardHandler):
         max_channels: int = 1,
         frame_dim: int = -3,
         max_frames: int = 64,
+        tag_names: Sequence[str] = ("input_0", "input_1", "output"),
     ) -> None:
         """
         Args:
@@ -362,8 +363,17 @@ class TensorBoardImageHandler(TensorBoardHandler):
             frame_dim: if plotting 3D image as GIF, specify the dimension used as frames,
                 expect input data shape as `NCHWD`, default to `-3` (the first spatial dim)
             max_frames: if plot 3D RGB image as video in TensorBoardX, set the FPS to `max_frames`.
+            tag_names: base names of the TensorBoard tags for the image, label and output, in that order.
+                Default is ``("input_0", "input_1", "output")``. Use different names when several handlers
+                write to the same log directory, so that their images don't overwrite each other.
+
+        Raises:
+            ValueError: When ``tag_names`` is a string or does not contain exactly 3 names.
         """
+        if isinstance(tag_names, str) or len(tag_names) != 3:
+            raise ValueError(f"tag_names must contain exactly 3 names (image, label, output), got {tag_names!r}.")
         super().__init__(summary_writer=summary_writer, log_dir=log_dir)
+        self.tag_names = tuple(tag_names)
         self.interval = interval
         self.epoch_level = epoch_level
         self.batch_transform = batch_transform
@@ -417,7 +427,7 @@ class TensorBoardImageHandler(TensorBoardHandler):
                 max_channels=self.max_channels,
                 frame_dim=self.frame_dim,
                 max_frames=self.max_frames,
-                tag="input_0",
+                tag=self.tag_names[0],
             )
 
         show_labels = self.batch_transform(engine.state.batch)[1][self.index]
@@ -437,7 +447,7 @@ class TensorBoardImageHandler(TensorBoardHandler):
                 max_channels=self.max_channels,
                 frame_dim=self.frame_dim,
                 max_frames=self.max_frames,
-                tag="input_1",
+                tag=self.tag_names[1],
             )
 
         show_outputs = self.output_transform(engine.state.output)[self.index]
@@ -457,7 +467,7 @@ class TensorBoardImageHandler(TensorBoardHandler):
                 max_channels=self.max_channels,
                 frame_dim=self.frame_dim,
                 max_frames=self.max_frames,
-                tag="output",
+                tag=self.tag_names[2],
             )
 
         self._writer.flush()
