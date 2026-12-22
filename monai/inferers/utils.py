@@ -329,6 +329,8 @@ def sliding_window_inference(
                 else:
                     weighted = torch.mul(prediction, w_t, out=torch.empty_like(prediction))
                 _compute_coords(unravel_slice, z_scale, output_image_list[ss], weighted.to(device))
+                # Release the per-output temporaries before weighting or predicting again.
+                del weighted, prediction
         sw_device_buffer = []
         if buffered:
             b_s += 1

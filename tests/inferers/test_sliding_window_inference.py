@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import itertools
 import unittest
+import weakref
+from unittest.mock import patch
 
 import numpy as np
 import torch
@@ -152,6 +154,29 @@ class TestSlidingWindowInference(unittest.TestCase):
         with torch.inference_mode():
             result = sliding_window_inference(image, (5, 5, 5), 1, lambda _: prediction, mode="gaussian")
         torch.testing.assert_close(prediction, original, rtol=0, atol=0)
+        torch.testing.assert_close(result, image)
+
+    @parameterized.expand([(torch.float32,), (torch.float64,)])
+    def test_predictor_weighting_releases_temporary(self, predictor_dtype):
+        """Verify that weighted patches are released before the next prediction."""
+        image = torch.ones((1, 1, 8))
+        weighted_refs: list[weakref.ReferenceType[torch.Tensor]] = []
+
+        def predictor(data):
+            """Check the lifetime of the previous window's weighted prediction."""
+            self.assertTrue(all(ref() is None for ref in weighted_refs), "a weighted patch is still referenced")
+            return data.to(predictor_dtype).clone()
+
+        def record_weighted_patch(coords, z_scale, output, weighted):
+            """Record a weak reference without extending the patch's lifetime."""
+            weighted_refs.append(weakref.ref(weighted))
+            _compute_coords(coords, z_scale, output, weighted)
+
+        # CPU stitching on CPU passes the weighted tensor itself to _compute_coords.
+        with torch.inference_mode(), patch("monai.inferers.utils._compute_coords", new=record_weighted_patch):
+            result = sliding_window_inference(image, (4,), 1, predictor, overlap=0.5, mode="gaussian")
+        self.assertEqual(len(weighted_refs), 3)
+        self.assertTrue(all(ref() is None for ref in weighted_refs), "a weighted patch is still referenced")
         torch.testing.assert_close(result, image)
 
     @parameterized.expand(BUFFER_CASES)
