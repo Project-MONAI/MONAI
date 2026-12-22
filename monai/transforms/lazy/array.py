@@ -18,11 +18,20 @@ __all__ = ["ApplyPending"]
 
 class ApplyPending(InvertibleTrait):
     """
-    ApplyPending can be inserted into a pipeline that is being executed lazily in order to ensure
-    resampling happens before the next transform. It doesn't do anything itself, but its presence
-    causes the pipeline to be executed as ApplyPending doesn't implement ```LazyTrait``.
+    ApplyPending can be inserted into a :class:`monai.transforms.Compose` (or
+    ``monai.transforms.compose.execute_compose`` / ``monai.transforms.apply_transform``) execution flow in order to
+    ensure resampling happens before the next transform. It doesn't do anything itself, but its presence causes
+    MONAI's transform executor to evaluate pending operations because ``ApplyPending`` doesn't implement
+    ``LazyTrait``.
 
-    See ``Compose`` for a detailed explanation of the lazy resampling feature.
+    Note:
+        ``ApplyPending`` must be executed through :class:`monai.transforms.Compose`,
+        ``monai.transforms.compose.execute_compose``, or ``monai.transforms.apply_transform`` (which evaluate
+        pending operations even when ``lazy=False``). It will not apply pending transforms when called directly or
+        used with third-party ``Compose`` classes such as ``torchvision.transforms.Compose``.
+
+    See :class:`monai.transforms.Compose` and the :ref:`Lazy Resampling topic<lazy_resampling>` for a detailed
+    explanation of the lazy resampling feature.
     """
 
     def __call__(self, data):

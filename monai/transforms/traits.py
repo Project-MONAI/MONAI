@@ -26,6 +26,12 @@ class LazyTrait:
     to be able to describe its operation as an affine matrix or grid with accompanying metadata.
     This interface can be extended from by people adapting transforms to the MONAI framework as
     well as by implementors of MONAI transforms.
+
+    Note:
+        Pending operations produced by lazy transforms are fused and evaluated by
+        :class:`monai.transforms.Compose` (or ``monai.transforms.compose.execute_compose`` /
+        ``monai.transforms.apply_transform``), not by third-party ``Compose`` implementations such as
+        ``torchvision.transforms.Compose``.
     """
 
     @property
