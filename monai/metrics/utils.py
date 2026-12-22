@@ -547,18 +547,21 @@ def prepare_spacing(
     input spacing = 0.8 -> output spacing = [0.8, 0.8, 0.8, 0.8]
     input spacing = [0.8, 0.5, 0.9] -> output spacing = [[0.8, 0.5, 0.9], [0.8, 0.5, 0.9], [0.8, 0.5, 0.9], [0.8, 0.5, 0.9]]
     input spacing = [0.8, 0.7, 1.2, 0.8] -> output spacing = [0.8, 0.7, 1.2, 0.8] (same as input)
+    input spacing = [[0.8], [0.7], [1.2], [0.8]] ->
+    output spacing = [[0.8, 0.8, 0.8], [0.7, 0.7, 0.7], [1.2, 1.2, 1.2], [0.8, 0.8, 0.8]]
 
     An example with batch_size = 3 and img_dim = 3:
     input spacing = [0.8, 0.5, 0.9] ->
     output spacing = [[0.8, 0.5, 0.9], [0.8, 0.5, 0.9], [0.8, 0.5, 0.9], [0.8, 0.5, 0.9]]
 
     Args:
-        spacing: can be a float, a sequence of length `img_dim`, or a sequence with length `batch_size`
-        that includes floats or sequences of length `img_dim`.
+        spacing: can be a number, a sequence of length `img_dim`, or a sequence of sequences
+            with length `batch_size`. Each inner sequence can have length 1 or `img_dim`.
+            An inner sequence of length 1 represents isotropic spacing for the corresponding image.
 
     Raises:
-        ValueError: when `spacing` is a sequence of sequence, where the outer sequence length does not
-        equal `batch_size` or inner sequence length does not equal `img_dim`.
+        ValueError: when `spacing` is a sequence of sequences, the outer sequence length does not
+            equal `batch_size` or an inner sequence length is neither 1 nor `img_dim`.
 
     Returns:
         spacing: a sequence with length `batch_size` that includes integers, floats or sequences of length `img_dim`.
@@ -574,17 +577,17 @@ def prepare_spacing(
                     "if `spacing` is a sequence of sequences, "
                     f"the outer sequence should have same length as batch size ({batch_size}), got {spacing}."
                 )
-            if any(len(s) != img_dim for s in list(spacing)):
+            if any(len(s) not in (1, img_dim) for s in list(spacing)):
                 raise ValueError(
-                    "each element of `spacing` list should either have same length as"
-                    f"image dim ({img_dim}), got {spacing}."
+                    "each element of `spacing` list should have length 1 "
+                    f"or match the image dimensions ({img_dim}), got {spacing}."
                 )
             if not all(isinstance(i, (int, float)) for s in list(spacing) for i in list(s)):
                 raise ValueError(
                     f"if `spacing` is a sequence of sequences or 2D np.ndarray, "
                     f"the elements should be integers or floats, got {spacing}."
                 )
-            return list(spacing)
+            return [list(s) * img_dim if len(s) != img_dim else s for s in spacing]
         if isinstance(spacing[0], (int, float)):
             if len(spacing) != img_dim:
                 raise ValueError(

@@ -102,9 +102,9 @@ class SurfaceDiceMetric(CumulativeIterationMetric):
                 the length of the sequence must be equal to the image dimensions.
                 This spacing will be used for all images in the batch.
                 If a sequence of sequences, the length of the outer sequence must be equal to the batch size.
-                If inner sequence has length 1, isotropic spacing with that value is used for all images in the batch,
-                else the inner sequence length must be equal to the image dimensions. If ``None``, spacing of unity is used
-                for all images in batch. Defaults to ``None``.
+                If an inner sequence has length 1, its value represents isotropic spacing for the corresponding image
+                in the batch. Otherwise, the inner sequence length must be equal to the image dimensions.
+                If ``None``, spacing of unity is used for all images in the batch. Defaults to ``None``.
                 use_subvoxels: Whether to use subvoxel distances. Defaults to ``False``.
                 ignore_index: class index to ignore from the metric computation.
 
@@ -210,9 +210,9 @@ def compute_surface_dice(
             If a single number, isotropic spacing with that value is used for all images in the batch. If a sequence of numbers,
             the length of the sequence must be equal to the image dimensions. This spacing will be used for all images in the batch.
             If a sequence of sequences, the length of the outer sequence must be equal to the batch size.
-            If inner sequence has length 1, isotropic spacing with that value is used for all images in the batch,
-            else the inner sequence length must be equal to the image dimensions. If ``None``, spacing of unity is used
-            for all images in batch. Defaults to ``None``.
+            If an inner sequence has length 1, its value represents isotropic spacing for the corresponding image
+            in the batch. Otherwise, the inner sequence length must be equal to the image dimensions.
+            If ``None``, spacing of unity is used for all images in the batch. Defaults to ``None``.
         use_subvoxels: Whether to use subvoxel distances. Defaults to ``False``.
         ignore_index: single integer class index (or sentinel value) to ignore from the metric computation.
             Voxels with this label are excluded from the score, which is useful for padding, unlabeled regions,
