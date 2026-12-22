@@ -20,32 +20,52 @@ from monai.metrics.metric import Metric
 
 class MMDMetric(Metric):
     """
-    Unbiased Maximum Mean Discrepancy (MMD) is a kernel-based method for measuring the similarity between two
-    distributions. It is a non-negative metric where a smaller value indicates a closer match between the two
-    distributions.
+    Maximum Mean Discrepancy (MMD) is a kernel-based measure of how different two distributions are. A smaller
+    value means the two distributions are closer. This metric returns the unbiased estimate of MMD squared. The
+    true MMD is never negative, but this estimate can go below zero, for example when both sets of samples come
+    from the same distribution.
 
-    Gretton, A., et al,, 2012.  A kernel two-sample test. The Journal of Machine Learning Research, 13(1), pp.723-773.
+    Gretton, A., et al., 2012. A kernel two-sample test. The Journal of Machine Learning Research, 13(1), pp.723-773.
 
     Args:
         y_mapping: Callable to transform the y tensors before computing the metric. It is usually a Gaussian or Laplace
             filter, but it can be any function that takes a tensor as input and returns a tensor as output such as a
-            feature extractor or an Identity function., e.g. `y_mapping = lambda x: x.square()`.
+            feature extractor or an Identity function, e.g. `y_mapping = lambda x: x.square()`. It is applied before
+            `kernel`.
+        kernel: Callable that gets two batches of flattened samples with shapes (m, d) and (n, d) and returns the
+            (m, n) matrix of kernel values. If None (default), the linear kernel `k(a, b) = <a, b>` is used. Then the
+            metric is the squared distance between the mean vectors of `y` and `y_pred` (after `y_mapping` and
+            flattening), estimated without bias. For a Gaussian kernel with bandwidth `sigma` (a positive float you
+            choose), use `kernel = lambda a, b: torch.exp(-torch.cdist(a, b).square() / (2 * sigma**2))`. With a
+            Gaussian kernel, the true MMD is zero only when the two distributions are the same.
     """
 
-    def __init__(self, y_mapping: Callable | None = None) -> None:
+    def __init__(
+        self,
+        y_mapping: Callable | None = None,
+        kernel: Callable[[torch.Tensor, torch.Tensor], torch.Tensor] | None = None,
+    ) -> None:
         super().__init__()
         self.y_mapping = y_mapping
+        self.kernel = kernel
 
     def __call__(self, y: torch.Tensor, y_pred: torch.Tensor) -> torch.Tensor:
-        return compute_mmd(y, y_pred, self.y_mapping)
+        return compute_mmd(y, y_pred, self.y_mapping, self.kernel)
 
 
-def compute_mmd(y: torch.Tensor, y_pred: torch.Tensor, y_mapping: Callable | None) -> torch.Tensor:
+def compute_mmd(
+    y: torch.Tensor,
+    y_pred: torch.Tensor,
+    y_mapping: Callable | None,
+    kernel: Callable[[torch.Tensor, torch.Tensor], torch.Tensor] | None = None,
+) -> torch.Tensor:
     """
     Args:
         y: first sample (e.g., the reference image). Its shape is (B,C,W,H) for 2D data and (B,C,W,H,D) for 3D.
         y_pred: second sample (e.g., the reconstructed image). It has similar shape as y.
         y_mapping: Callable to transform the y tensors before computing the metric.
+        kernel: Callable that gets two batches of flattened samples with shapes (m, d) and (n, d) and returns the
+            (m, n) matrix of kernel values. If None, the linear kernel is used. See :py:class:`monai.metrics.MMDMetric`.
     """
     if y_pred.shape[0] == 1 or y.shape[0] == 1:
         raise ValueError("MMD metric requires at least two samples in y and y_pred.")
@@ -67,9 +87,12 @@ def compute_mmd(y: torch.Tensor, y_pred: torch.Tensor, y_mapping: Callable | Non
     y = y.view(y.shape[0], -1)
     y_pred = y_pred.view(y_pred.shape[0], -1)
 
-    y_y = torch.mm(y, y.t())
-    y_pred_y_pred = torch.mm(y_pred, y_pred.t())
-    y_pred_y = torch.mm(y_pred, y.t())
+    if kernel is None:
+        kernel = _linear_kernel
+
+    y_y = kernel(y, y)
+    y_pred_y_pred = kernel(y_pred, y_pred)
+    y_pred_y = kernel(y_pred, y)
 
     m = y.shape[0]
     n = y_pred.shape[0]
@@ -89,3 +112,7 @@ def compute_mmd(y: torch.Tensor, y_pred: torch.Tensor, y_mapping: Callable | Non
 
     mmd = c1 * a + c2 * b - c3 * c
     return mmd
+
+
+def _linear_kernel(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    return torch.mm(a, b.t())
