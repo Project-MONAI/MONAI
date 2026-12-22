@@ -107,9 +107,9 @@ class SurfaceDistanceMetric(CumulativeIterationMetric):
                 the length of the sequence must be equal to the image dimensions.
                 This spacing will be used for all images in the batch.
                 If a sequence of sequences, the length of the outer sequence must be equal to the batch size.
-                If inner sequence has length 1, isotropic spacing with that value is used for all images in the batch,
-                else the inner sequence length must be equal to the image dimensions. If ``None``, spacing of unity is used
-                for all images in batch. Defaults to ``None``.
+                If an inner sequence has length 1, its value represents isotropic spacing for the corresponding image
+                in the batch. Otherwise, the inner sequence length must be equal to the image dimensions.
+                If ``None``, spacing of unity is used for all images in the batch. Defaults to ``None``.
 
         Raises:
             ValueError: when `y_pred` has less than three dimensions.
@@ -198,9 +198,9 @@ def compute_average_surface_distance(
             If a single number, isotropic spacing with that value is used for all images in the batch. If a sequence of numbers,
             the length of the sequence must be equal to the image dimensions. This spacing will be used for all images in the batch.
             If a sequence of sequences, the length of the outer sequence must be equal to the batch size.
-            If inner sequence has length 1, isotropic spacing with that value is used for all images in the batch,
-            else the inner sequence length must be equal to the image dimensions. If ``None``, spacing of unity is used
-            for all images in batch. Defaults to ``None``.
+            If an inner sequence has length 1, its value represents isotropic spacing for the corresponding image
+            in the batch. Otherwise, the inner sequence length must be equal to the image dimensions.
+            If ``None``, spacing of unity is used for all images in the batch. Defaults to ``None``.
         ignore_index: optional class index used to suppress empty-mask warnings when that class is ignored.
             For federated or aggregated settings, ensure all clients use the same ignore_index to keep score
             values comparable.

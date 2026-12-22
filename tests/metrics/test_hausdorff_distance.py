@@ -270,6 +270,30 @@ class TestHausdorffDistance(unittest.TestCase):
         result = _compute_percentile_hausdorff_distance(surface_distance, percentile)
         np.testing.assert_allclose(expected_value, result, rtol=1e-7)
 
+    @parameterized.expand([2, 3])
+    def test_singleton_spacing(self, img_dim):
+        y = torch.zeros((2, 1) + (5,) * img_dim)
+        y_pred = torch.zeros_like(y)
+
+        y[(slice(None), 0) + (2,) * img_dim] = 1
+        y_pred[(slice(None), 0) + (2,) * (img_dim - 1) + (3,)] = 1
+
+        hd_metric = HausdorffDistanceMetric(include_background=True)
+        result = hd_metric(y_pred, y, spacing=[[0.8], [0.7]])
+
+        expected = torch.tensor([[0.8], [0.7]])
+        torch.testing.assert_close(result, expected)
+
+    @parameterized.expand([([[0.8, 0.5], [0.7, 0.6]],), ([[], []],), ([[0.8]],)])
+    def test_invalid_spacing(self, spacing):
+        y = torch.zeros((2, 1, 5, 5, 5))
+        y[:, 0, 2, 2, 2] = 1
+
+        metric = HausdorffDistanceMetric(include_background=True)
+
+        with self.assertRaises(ValueError):
+            metric(y, y, spacing=spacing)
+
     def test_percentile_out_of_range(self):
         for percentile in [-1, 101]:
             with self.subTest(percentile=percentile):

@@ -235,6 +235,20 @@ class TestAllSurfaceMetrics(unittest.TestCase):
         result = sd_metric.aggregate(reduction="none")
         np.testing.assert_allclose(result.cpu().numpy(), expected_value, atol=1e-4)
 
+    @parameterized.expand([2, 3])
+    def test_singleton_spacing(self, img_dim):
+        y = torch.zeros((2, 1) + (5,) * img_dim)
+        y_pred = torch.zeros_like(y)
+
+        y[(slice(None), 0) + (2,) * img_dim] = 1
+        y_pred[(slice(None), 0) + (2,) * (img_dim - 1) + (3,)] = 1
+
+        metric = SurfaceDistanceMetric(include_background=True)
+        result = metric(y_pred, y, spacing=[[0.8], [0.7]])
+
+        expected = torch.tensor([[0.8], [0.7]])
+        torch.testing.assert_close(result, expected)
+
     def test_channel_dimensions(self):
         with self.assertRaises(ValueError):
             SurfaceDistanceMetric(per_component=True)(torch.ones([3, 3, 144, 144]), torch.ones([3, 3, 144, 144]))

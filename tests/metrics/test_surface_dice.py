@@ -16,6 +16,7 @@ import unittest
 import numpy as np
 import torch
 import torch.nn.functional as F
+from parameterized import parameterized
 
 from monai.metrics.surface_dice import SurfaceDiceMetric, compute_surface_dice
 from tests.test_utils import assert_allclose
@@ -381,6 +382,34 @@ class TestAllSurfaceDiceMetrics(unittest.TestCase):
         np.testing.assert_array_equal(res_classes, [[np.nan, np.nan, np.nan], [np.nan, np.nan, np.nan]])
         np.testing.assert_equal(res, torch.tensor([0], dtype=torch.float))
         np.testing.assert_equal(not_nans, torch.tensor([0], dtype=torch.float))
+
+    @parameterized.expand([(2, False), (2, True), (3, False), (3, True)])
+    def test_singleton_spacing(self, img_dim, use_subvoxels):
+        y = torch.zeros((2, 1) + (5,) * img_dim)
+        y_pred = torch.zeros_like(y)
+
+        y[(slice(None), 0) + (2,) * img_dim] = 1
+        y_pred[(slice(None), 0) + (2,) * (img_dim - 1) + (3,)] = 1
+
+        result = compute_surface_dice(
+            y_pred,
+            y,
+            class_thresholds=[1.0],
+            include_background=True,
+            spacing=[[0.8], [1.2]],
+            use_subvoxels=use_subvoxels,
+        )
+
+        expected = compute_surface_dice(
+            y_pred,
+            y,
+            class_thresholds=[1.0],
+            include_background=True,
+            spacing=[[0.8] * img_dim, [1.2] * img_dim],
+            use_subvoxels=use_subvoxels,
+        )
+
+        torch.testing.assert_close(result, expected)
 
     def test_compute_surface_dice_subvoxel(self):
         mask_gt, mask_pred = (torch.zeros(1, 1, 128, 128, 128), torch.zeros(1, 1, 128, 128, 128))
