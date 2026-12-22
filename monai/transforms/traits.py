@@ -29,8 +29,9 @@ class LazyTrait:
 
     Note:
         Pending operations produced by lazy transforms are fused and evaluated by
-        :class:`monai.transforms.Compose` (or ``monai.transforms.compose.execute_compose``), not by
-        third-party ``Compose`` implementations such as ``torchvision.transforms.Compose``.
+        :class:`monai.transforms.Compose` (or ``monai.transforms.compose.execute_compose`` /
+        ``monai.transforms.apply_transform``), not by third-party ``Compose`` implementations such as
+        ``torchvision.transforms.Compose``.
     """
 
     @property

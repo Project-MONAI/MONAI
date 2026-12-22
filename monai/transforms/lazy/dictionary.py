@@ -21,16 +21,16 @@ __all__ = ["ApplyPendingd", "ApplyPendingD", "ApplyPendingDict"]
 class ApplyPendingd(InvertibleTrait, MapTransform):
     """
     ApplyPendingd can be inserted into a :class:`monai.transforms.Compose` (or
-    ``monai.transforms.compose.execute_compose``) pipeline in order to ensure resampling happens before the next
-    transform for the specified ``keys`` (other keys keep their pending operations). It doesn't do anything itself,
-    but its presence causes ``Compose`` / ``execute_compose`` to evaluate pending operations for the selected keys
-    because it doesn't implement ``LazyTrait``.
+    ``monai.transforms.compose.execute_compose`` / ``monai.transforms.apply_transform``) execution flow in order to
+    ensure resampling happens before the next transform for the specified ``keys`` (other keys keep their pending
+    operations). It doesn't do anything itself, but its presence causes MONAI's transform executor to evaluate
+    pending operations for the selected keys because it doesn't implement ``LazyTrait``.
 
     Note:
-        ``ApplyPendingd`` must be executed through :class:`monai.transforms.Compose` or
-        ``monai.transforms.compose.execute_compose`` (which evaluate pending operations for ``keys`` even when
-        ``lazy=False``). It will not apply pending transforms when called directly or used with third-party
-        ``Compose`` classes such as ``torchvision.transforms.Compose``.
+        ``ApplyPendingd`` must be executed through :class:`monai.transforms.Compose`,
+        ``monai.transforms.compose.execute_compose``, or ``monai.transforms.apply_transform`` (which evaluate
+        pending operations for ``keys`` even when ``lazy=False``). It will not apply pending transforms when called
+        directly or used with third-party ``Compose`` classes such as ``torchvision.transforms.Compose``.
 
     See :class:`monai.transforms.Compose` and the :ref:`Lazy Resampling topic<lazy_resampling>` for a detailed
     explanation of the lazy resampling feature.

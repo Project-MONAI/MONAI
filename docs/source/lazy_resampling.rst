@@ -30,9 +30,10 @@ together and carried out at the point that they are required.
 
 .. important::
 
-    Lazy resampling requires :class:`monai.transforms.Compose` (or ``monai.transforms.compose.execute_compose``) to
-    evaluate pending operations. It is **not** compatible with ``Compose`` implementations from other libraries (such
-    as ``torchvision.transforms.Compose``), which will neither fuse nor apply pending transforms, even when
+    Lazy resampling requires MONAI's execution utilities — typically :class:`monai.transforms.Compose` (or
+    ``monai.transforms.compose.execute_compose`` / ``monai.transforms.apply_transform``) — to evaluate pending
+    operations. It is **not** compatible with ``Compose`` implementations from other libraries (such as
+    ``torchvision.transforms.Compose``), which will neither fuse nor apply pending transforms, even when
     :class:`monai.transforms.ApplyPending` is included in the pipeline.
 
 
@@ -274,11 +275,11 @@ whether the following transform is a lazy transform, or is configured to execute
 ``ApplyPendingd(keys=...)`` evaluates pending transforms only for the specified ``keys``, leaving pending operations on
 other keys untouched.
 
-Note that ``ApplyPending[d]`` itself does not perform resampling; it relies on :class:`monai.transforms.Compose` or
-``monai.transforms.compose.execute_compose`` to detect the non-lazy marker and evaluate pending operations (for the
-tensor in ``ApplyPending`` or the selected ``keys`` in ``ApplyPendingd``), including any pre-existing pending
-operations when ``lazy=False``. It will not apply pending transforms if called directly or used with a third-party
-``Compose`` such as ``torchvision.transforms.Compose``.
+Note that ``ApplyPending[d]`` itself does not perform resampling; it relies on :class:`monai.transforms.Compose`,
+``monai.transforms.compose.execute_compose``, or ``monai.transforms.apply_transform`` to detect the non-lazy marker
+and evaluate pending operations (for the tensor in ``ApplyPending`` or the selected ``keys`` in ``ApplyPendingd``),
+including any pre-existing pending operations when ``lazy=False``. It will not apply pending transforms if called
+directly or used with a third-party ``Compose`` such as ``torchvision.transforms.Compose``.
 
 
 ``ApplyPending`` Example:
