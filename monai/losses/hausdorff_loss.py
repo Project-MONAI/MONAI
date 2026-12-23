@@ -54,7 +54,8 @@ class HausdorffDTLoss(_Loss):
     ) -> None:
         """
         Args:
-            alpha: the exponent to transform the distance when computing the loss. Defaults to 2.0.
+            alpha: the exponent to transform the distance when computing the loss. Must be a positive finite number.
+                Defaults to 2.0.
             include_background: if False, channel index 0 (background category) is excluded from the calculation.
                 if the non-background segmentations are small compared to the total image size they can get overwhelmed
                 by the signal from the background so excluding it in such cases helps convergence.
@@ -78,6 +79,7 @@ class HausdorffDTLoss(_Loss):
             TypeError: When ``other_act`` is not an ``Optional[Callable]``.
             ValueError: When more than 1 of [``sigmoid=True``, ``softmax=True``, ``other_act is not None``].
                 Incompatible values.
+            ValueError: When ``alpha`` is not a positive finite number.
 
         """
         super().__init__(reduction=LossReduction(reduction).value)
