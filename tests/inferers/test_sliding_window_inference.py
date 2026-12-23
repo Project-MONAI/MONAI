@@ -13,15 +13,17 @@ from __future__ import annotations
 
 import itertools
 import unittest
+import weakref
+from unittest.mock import patch
 
 import numpy as np
 import torch
 from parameterized import parameterized
 
-from monai.data.utils import list_data_collate
+from monai.data.utils import compute_importance_map, list_data_collate
 from monai.inferers import SlidingWindowInferer, SlidingWindowInfererAdapt, sliding_window_inference
 from monai.inferers.utils import _compute_coords
-from monai.utils import optional_import
+from monai.utils import ensure_tuple, optional_import
 from tests.test_utils import TEST_TORCH_AND_META_TENSORS, skip_if_no_cuda, test_is_quick
 
 _, has_tqdm = optional_import("tqdm")
@@ -70,6 +72,134 @@ for x in _windows:
 
 
 class TestSlidingWindowInference(unittest.TestCase):
+    @parameterized.expand(
+        list(
+            itertools.product(
+                _devices[0],
+                (torch.float16, torch.float32, torch.float64),
+                (torch.float16, torch.float32, torch.float64),
+            )
+        )
+    )
+    def test_predictor_weighting_preserves_dtype_rounding(self, device, input_dtype, predictor_dtype):
+        """Verify that predictor weighting preserves expected dtype rounding."""
+        image = torch.linspace(0.1, 0.9, 125, dtype=input_dtype, device=device).reshape(1, 1, 5, 5, 5)
+        weights = compute_importance_map((5, 5, 5), mode="gaussian", dtype=input_dtype, device=device)
+        expected = image.to(predictor_dtype).clone()
+        expected *= weights
+        expected = expected.to(input_dtype) / weights
+        result = sliding_window_inference(
+            image, (5, 5, 5), 1, lambda patch: patch.to(predictor_dtype).clone(), mode="gaussian"
+        )
+        torch.testing.assert_close(result, expected, rtol=0, atol=0)
+
+    @parameterized.expand(
+        list(itertools.product(_devices[0], ("constant", "gaussian"), (1, 2), ("tensor", "tuple", "dict")))
+    )
+    def test_predictor_output_alias_preserves_input(self, device, mode, batch_size, structure):
+        """Verify that predictor output aliasing does not mutate the input."""
+        image = torch.ones((1, 1, 9, 11, 13), device=device)
+        original = image.clone()
+
+        def predictor(patch):
+            """Return the patch in the requested output structure.
+
+            Args:
+                patch: Input patch tensor.
+
+            Returns:
+                The patch tensor, a tuple containing the patch twice, or a
+                dictionary containing the patch under two keys.
+            """
+            if structure == "tuple":
+                return patch, patch
+            if structure == "dict":
+                return {"first": patch, "second": patch}
+            return patch
+
+        with torch.inference_mode():
+            result = sliding_window_inference(image, (5, 5, 5), batch_size, predictor, overlap=0.5, mode=mode)
+        torch.testing.assert_close(image, original, rtol=0, atol=0)
+        outputs = result.values() if isinstance(result, dict) else ensure_tuple(result, wrap_array=True)
+        for output in outputs:
+            torch.testing.assert_close(output, original)
+
+    @parameterized.expand(list(itertools.product(_devices[0], (torch.float16, torch.float64))))
+    def test_predictor_weighting_preserves_gradients(self, device, predictor_dtype):
+        """Verify that weighting preserves gradients when predictor and weight dtypes differ."""
+        image = torch.linspace(0.1, 0.9, 125, device=device).reshape(1, 1, 5, 5, 5).requires_grad_()
+        weights = compute_importance_map((5, 5, 5), mode="gaussian", dtype=image.dtype, device=device)
+
+        def predictor(patch):
+            """Return a prediction whose backward pass needs the unweighted values."""
+            return patch.to(predictor_dtype).sigmoid()
+
+        expected = predictor(image).clone()
+        expected *= weights
+        expected = expected.to(image.dtype) / weights
+        result = sliding_window_inference(image, (5, 5, 5), 1, predictor, mode="gaussian")
+
+        torch.testing.assert_close(result, expected, rtol=0, atol=0)
+        torch.testing.assert_close(
+            torch.autograd.grad(result.sum(), image)[0], torch.autograd.grad(expected.sum(), image)[0], rtol=0, atol=0
+        )
+
+    @parameterized.expand(list(itertools.product(_devices[0], (torch.float32, torch.float64))))
+    def test_predictor_output_reused_across_windows(self, device, predictor_dtype):
+        """Verify that weighting does not change a predictor-owned tensor reused across windows."""
+        image = torch.ones((1, 1, 7, 7, 7), device=device)
+        prediction = torch.ones((1, 1, 5, 5, 5), dtype=predictor_dtype, device=device)
+        original = prediction.clone()
+
+        with torch.inference_mode():
+            result = sliding_window_inference(image, (5, 5, 5), 1, lambda _: prediction, mode="gaussian")
+        torch.testing.assert_close(prediction, original, rtol=0, atol=0)
+        torch.testing.assert_close(result, image)
+
+    @parameterized.expand([(torch.float32,), (torch.float64,)])
+    def test_predictor_weighting_releases_temporary(self, predictor_dtype):
+        """Verify that weighted patches are released before the next prediction.
+
+        Args:
+            predictor_dtype: Data type of the prediction, which may differ from the input tensor's dtype.
+        """
+        image = torch.ones((1, 1, 8))
+        weighted_refs: list[weakref.ReferenceType[torch.Tensor]] = []
+
+        def predictor(data):
+            """Check the lifetime of the previous window's weighted prediction.
+
+            Args:
+                data: Input window batch tensor.
+
+            Returns:
+                A cloned copy of the input window batch converted to ``predictor_dtype``.
+
+            Raises:
+                AssertionError: If any previously weighted patch is still referenced.
+            """
+            self.assertTrue(all(ref() is None for ref in weighted_refs), "a weighted patch is still referenced")
+            return data.to(predictor_dtype).clone()
+
+        def record_weighted_patch(coords, z_scale, output, weighted):
+            """Record a weak reference without extending the patch's lifetime.
+
+            Args:
+                coords: Index slices for the windows in the batch.
+                z_scale: Spatial scaling factors for multi-resolution outputs, or None when no scaling is needed.
+                output: Output tensor into which the weighted windows are accumulated.
+                weighted: Weighted window batch tensor to record and accumulate.
+            """
+            weighted_refs.append(weakref.ref(weighted))
+            _compute_coords(coords, z_scale, output, weighted)
+
+        # CPU stitching on CPU passes the weighted tensor itself to _compute_coords.
+        with torch.inference_mode(), patch("monai.inferers.utils._compute_coords", new=record_weighted_patch):
+            result = sliding_window_inference(image, (4,), 1, predictor, overlap=0.5, mode="gaussian")
+        self.assertEqual(len(weighted_refs), 3)
+        self.assertTrue(all(ref() is None for ref in weighted_refs), "a weighted patch is still referenced")
+        torch.testing.assert_close(result, image)
+
     @parameterized.expand(BUFFER_CASES)
     def test_buffers(self, size_params, buffer_steps, buffer_dim, device_params):
         def mult_two(patch, *args, **kwargs):
