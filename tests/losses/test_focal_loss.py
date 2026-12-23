@@ -422,18 +422,45 @@ class TestFocalLossInvalidParams(unittest.TestCase):
 
     @parameterized.expand([(-1.0,), (float("nan"),), (float("inf"),)])
     def test_invalid_gamma(self, gamma):
+        """A negative, NaN, or infinite gamma raises ValueError.
+
+        Args:
+            gamma: the invalid gamma value under test.
+        """
         with self.assertRaisesRegex(ValueError, "gamma must be"):
             FocalLoss(gamma=gamma)
 
     @parameterized.expand(
-        [(-0.5,), (1.5,), (2.0,), (float("nan"),), ([0.5, 1.5],), ([-0.1, 0.5],), (10**400,), ([0.5, 10**400],)]
+        [
+            (-0.5,),
+            (1.5,),
+            (2.0,),
+            (float("nan"),),
+            ([0.5, 1.5],),
+            ([-0.1, 0.5],),
+            (10**400,),
+            ([0.5, 10**400],),
+            (torch.tensor(2, dtype=torch.uint64),),
+        ]
     )
     def test_invalid_alpha(self, alpha):
+        """An alpha outside [0, 1], scalar or in a sequence, raises ValueError.
+
+        Args:
+            alpha: the invalid alpha value under test.
+        """
         with self.assertRaisesRegex(ValueError, "alpha must be"):
             FocalLoss(alpha=alpha)
 
-    @parameterized.expand([(np.float32(0.5),), (torch.tensor(0.5),), (np.array(0.5),)])
+    @parameterized.expand(
+        [(np.float32(0.5),), (torch.tensor(0.5),), (np.array(0.5),), (torch.tensor(1, dtype=torch.uint64),)]
+    )
     def test_valid_scalar_alpha(self, alpha):
+        """A valid scalar alpha, including a uint64 tensor, is accepted.
+
+        Args:
+            alpha: the valid scalar alpha value under test.
+        """
         loss = FocalLoss(alpha=alpha)
         self.assertIsNotNone(loss.alpha)
 
