@@ -121,7 +121,7 @@ class FocalLoss(_Loss):
         if alpha is not None:
             is_scalar = isinstance(alpha, (float, int)) or getattr(alpha, "ndim", None) == 0
             alpha_values = [alpha] if is_scalar else list(alpha)  # type: ignore[arg-type]
-            if any(not (0 <= float(a) <= 1) for a in alpha_values):
+            if any(not (0 <= a <= 1) for a in alpha_values):  # type: ignore[operator]
                 raise ValueError(f"alpha must be in the range [0, 1], got {alpha}.")
         self.include_background = include_background
         self.to_onehot_y = to_onehot_y

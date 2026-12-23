@@ -425,7 +425,9 @@ class TestFocalLossInvalidParams(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "gamma must be"):
             FocalLoss(gamma=gamma)
 
-    @parameterized.expand([(-0.5,), (1.5,), (2.0,), (float("nan"),), ([0.5, 1.5],), ([-0.1, 0.5],)])
+    @parameterized.expand(
+        [(-0.5,), (1.5,), (2.0,), (float("nan"),), ([0.5, 1.5],), ([-0.1, 0.5],), (10**400,), ([0.5, 10**400],)]
+    )
     def test_invalid_alpha(self, alpha):
         with self.assertRaisesRegex(ValueError, "alpha must be"):
             FocalLoss(alpha=alpha)
