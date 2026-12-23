@@ -92,6 +92,47 @@ class TestSWINUNETR(unittest.TestCase):
             result = net(torch.randn(input_shape))
             self.assertEqual(result.shape, expected_shape)
 
+    @parameterized.expand(
+        [
+            ((1,), (12, 20), 2, False),
+            ((1, 2), (16, 24, 8), 2, True),
+            ((1, 1, 1), (24, 48), 3, False),
+            ((1, 1, 1, 1, 1), (64, 128), 2, False),
+        ]
+    )
+    @skipUnless(has_einops, "Requires einops")
+    def test_variable_stages(self, depths, shape, patch_size, use_v2):
+        net = SwinUNETR(
+            in_channels=1,
+            out_channels=2,
+            spatial_dims=len(shape),
+            depths=depths,
+            feature_size=12,
+            window_size=2,
+            patch_size=patch_size,
+            use_v2=use_v2,
+        )
+        x = torch.randn(1, 1, *shape)
+        with eval_mode(net):
+            features = net.swinViT(x)
+            self.assertEqual(len(features), len(depths) + 1)
+            divisor = patch_size * 2 ** len(depths)
+            self.assertEqual(features[-1].shape[2:], tuple(d // divisor for d in shape))
+            self.assertEqual(net(x).shape, (1, 2, *shape))
+        with self.assertRaisesRegex(ValueError, f"must be divisible by {divisor}"):
+            net._check_input_size((shape[0] + divisor // 2, *shape[1:]))
+
+    def test_invalid_stages(self):
+        for depths, heads in [((), ()), ((0,), (3,)), ((1, 1), (3,)), ((1,), (5,)), ((1,), (0,))]:
+            with self.subTest(depths=depths, heads=heads), self.assertRaises(ValueError):
+                SwinUNETR(in_channels=1, out_channels=2, depths=depths, num_heads=heads)
+
+    @skipUnless(has_einops, "Requires einops")
+    def test_shallow_backward(self):
+        net = SwinUNETR(in_channels=1, out_channels=2, depths=(1, 1), num_heads=(2, 4), feature_size=12, window_size=2)
+        net(torch.randn(1, 1, 8, 16, 16)).mean().backward()
+        self.assertTrue(all(p.grad is not None for p in net.parameters()))
+
     def test_ill_arg(self):
         with self.assertRaises(ValueError):
             SwinUNETR(spatial_dims=1, in_channels=1, out_channels=2, feature_size=48, norm_name="instance")
@@ -104,7 +145,7 @@ class TestSWINUNETR(unittest.TestCase):
 
     @skipUnless(has_einops, "Requires einops")
     def test_invalid_input_shape(self):
-        # spatial dims not divisible by patch_size**5 (default patch_size=2, so must be divisible by 32)
+        # spatial dims not divisible by patch_size * 2**len(depths) (default patch_size=2, so must be divisible by 32)
         net = SwinUNETR(in_channels=1, out_channels=2, feature_size=24, spatial_dims=3)
         with self.assertRaises(ValueError):
             net(torch.randn(1, 1, 33, 64, 64))  # 33 is not divisible by 32

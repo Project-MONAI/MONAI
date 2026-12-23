@@ -50,15 +50,10 @@ class SwinUNETR(nn.Module):
     <https://arxiv.org/abs/2201.01266>"
 
     Spatial Shape Constraints:
-        Each spatial dimension of the input must be divisible by ``patch_size ** 5``.
-        With the default ``patch_size=2``, this means each spatial dimension must be divisible by **32**
-        (i.e., 2^5 = 32). This requirement comes from the patch embedding step followed by 4 stages
-        of PatchMerging downsampling, each halving the spatial resolution.
-
-        For a custom ``patch_size``, the divisibility requirement is ``patch_size ** 5``.
-
-        Examples of valid 3D input sizes (with default ``patch_size=2``):
-        ``(32, 32, 32)``, ``(64, 64, 64)``, ``(96, 96, 96)``, ``(128, 128, 128)``, ``(64, 32, 192)``.
+        Each spatial dimension must be divisible by ``patch_size * 2 ** len(depths)``.
+        Patch embedding reduces the resolution by ``patch_size``, then each stage halves it.
+        With ``patch_size=2``, four stages require multiples of 32 and two stages require multiples of 8.
+        With instance normalization, the bottleneck must also contain more than one spatial element.
 
         A ``ValueError`` is raised in ``forward()`` if the input spatial shape violates this constraint.
     """
@@ -69,7 +64,7 @@ class SwinUNETR(nn.Module):
         out_channels: int,
         patch_size: int = 2,
         depths: Sequence[int] = (2, 2, 2, 2),
-        num_heads: Sequence[int] = (3, 6, 12, 24),
+        num_heads: Sequence[int] | None = None,
         window_size: Sequence[int] | int = 7,
         qkv_bias: bool = True,
         mlp_ratio: float = 4.0,
@@ -105,10 +100,10 @@ class SwinUNETR(nn.Module):
             in_channels: dimension of input channels.
             out_channels: dimension of output channels.
             patch_size: size of the patch token. Input spatial dimensions must be divisible by
-                ``patch_size ** 5`` (e.g., divisible by 32 when ``patch_size=2``).
+                ``patch_size * 2 ** len(depths)`` (e.g., divisible by 32 with the default configuration).
             feature_size: dimension of network feature size.
-            depths: number of layers in each stage.
-            num_heads: number of attention heads.
+            depths: number of blocks per stage. The sequence length sets the number of stages.
+            num_heads: one head count per stage. Defaults to ``3 * 2 ** i`` for stage ``i`` (zero-based).
             window_size: local window size.
             qkv_bias: add a learnable bias to query, key, value.
             mlp_ratio: ratio of mlp hidden dim to embedding dim.
@@ -130,7 +125,7 @@ class SwinUNETR(nn.Module):
                 to the pre-HyenaND code path. Requires the optional ``nvsubquadratic`` package
                 (``pip install monai[hyena]``). When combined with ``hyena_stages``, the per-stage flag
                 overrides this master switch on a per-stage basis.
-            hyena_stages: optional 4-tuple of bools selecting which Swin stages use HyenaND vs windowed
+            hyena_stages: optional sequence of per-stage bools selecting which Swin stages use HyenaND vs windowed
                 attention. ``True`` at index ``i`` builds :class:`HyenaTransformerBlock` at stage ``i``,
                 ``False`` builds the conventional :class:`SwinTransformerBlock`. The four NeurIPS 2026
                 paper variants are: ``None`` (AAAA, all attention, requires ``use_hyena=False``);
@@ -160,11 +155,14 @@ class SwinUNETR(nn.Module):
             # for 3D 4-channel input with size (128,128,128), 3-channel output and (2,4,2,2) layers in each stage.
             >>> net = SwinUNETR(in_channels=4, out_channels=3, depths=(2,4,2,2))
 
+            # Two stages plus patch embedding for a 3D input of size (24, 40, 56).
+            >>> net = SwinUNETR(in_channels=1, out_channels=2, depths=(2, 2))
+
             # for 2D single channel input with size (96,96), 2-channel output and gradient checkpointing.
             >>> net = SwinUNETR(in_channels=3, out_channels=2, use_checkpoint=True, spatial_dims=2)
 
         Raises:
-            ValueError: When a spatial dimension of the input is not divisible by ``patch_size ** 5``.
+            ValueError: When a spatial dimension of the input is not divisible by ``patch_size * 2 ** len(depths)``.
                 Use ``net._check_input_size(spatial_shape)`` to validate a shape before inference.
 
         """
@@ -174,7 +172,11 @@ class SwinUNETR(nn.Module):
         if spatial_dims not in (2, 3):
             raise ValueError("spatial dimension should be 2 or 3.")
 
+        if patch_size < 1:
+            raise ValueError("patch_size must be positive.")
         self.patch_size = patch_size
+        if num_heads is None:
+            num_heads = tuple(3 * 2**i for i in range(len(depths)))
 
         patch_sizes = ensure_tuple_rep(self.patch_size, spatial_dims)
         window_size = ensure_tuple_rep(window_size, spatial_dims)
@@ -239,91 +241,41 @@ class SwinUNETR(nn.Module):
             res_block=True,
         )
 
-        self.encoder2 = UnetrBasicBlock(
-            spatial_dims=spatial_dims,
-            in_channels=feature_size,
-            out_channels=feature_size,
-            kernel_size=3,
-            stride=1,
-            norm_name=norm_name,
-            res_block=True,
-        )
+        # Keep the original module names and initialization order for existing checkpoints.
+        # The deepest skip bypasses convolution, as in the four-stage architecture.
+        num_stages = self.swinViT.num_layers
+        self._skip_names = tuple(f"encoder{i + 2}" if i < 3 else f"skip{i}" for i in range(num_stages - 1))
+        for i, name in enumerate(self._skip_names):
+            channels = feature_size * 2**i
+            block = UnetrBasicBlock(
+                spatial_dims, channels, channels, kernel_size=3, stride=1, norm_name=norm_name, res_block=True
+            )
+            self.add_module(name, block)
 
-        self.encoder3 = UnetrBasicBlock(
-            spatial_dims=spatial_dims,
-            in_channels=2 * feature_size,
-            out_channels=2 * feature_size,
-            kernel_size=3,
-            stride=1,
-            norm_name=norm_name,
-            res_block=True,
-        )
-
-        self.encoder4 = UnetrBasicBlock(
-            spatial_dims=spatial_dims,
-            in_channels=4 * feature_size,
-            out_channels=4 * feature_size,
-            kernel_size=3,
-            stride=1,
-            norm_name=norm_name,
-            res_block=True,
-        )
-
+        channels = feature_size * 2**num_stages
         self.encoder10 = UnetrBasicBlock(
-            spatial_dims=spatial_dims,
-            in_channels=16 * feature_size,
-            out_channels=16 * feature_size,
-            kernel_size=3,
-            stride=1,
-            norm_name=norm_name,
-            res_block=True,
+            spatial_dims, channels, channels, kernel_size=3, stride=1, norm_name=norm_name, res_block=True
         )
 
-        self.decoder5 = UnetrUpBlock(
-            spatial_dims=spatial_dims,
-            in_channels=16 * feature_size,
-            out_channels=8 * feature_size,
-            kernel_size=3,
-            upsample_kernel_size=2,
-            norm_name=norm_name,
-            res_block=True,
-        )
-
-        self.decoder4 = UnetrUpBlock(
-            spatial_dims=spatial_dims,
-            in_channels=feature_size * 8,
-            out_channels=feature_size * 4,
-            kernel_size=3,
-            upsample_kernel_size=2,
-            norm_name=norm_name,
-            res_block=True,
-        )
-
-        self.decoder3 = UnetrUpBlock(
-            spatial_dims=spatial_dims,
-            in_channels=feature_size * 4,
-            out_channels=feature_size * 2,
-            kernel_size=3,
-            upsample_kernel_size=2,
-            norm_name=norm_name,
-            res_block=True,
-        )
-        self.decoder2 = UnetrUpBlock(
-            spatial_dims=spatial_dims,
-            in_channels=feature_size * 2,
-            out_channels=feature_size,
-            kernel_size=3,
-            upsample_kernel_size=2,
-            norm_name=norm_name,
-            res_block=True,
-        )
+        for i in range(num_stages, 0, -1):
+            channels = feature_size * 2**i
+            up = UnetrUpBlock(
+                spatial_dims,
+                channels,
+                channels // 2,
+                kernel_size=3,
+                upsample_kernel_size=2,
+                norm_name=norm_name,
+                res_block=True,
+            )
+            self.add_module(f"decoder{i + 1}", up)
 
         self.decoder1 = UnetrUpBlock(
             spatial_dims=spatial_dims,
             in_channels=feature_size,
             out_channels=feature_size,
             kernel_size=3,
-            upsample_kernel_size=2,
+            upsample_kernel_size=patch_size,
             norm_name=norm_name,
             res_block=True,
         )
@@ -342,10 +294,6 @@ class SwinUNETR(nn.Module):
         """
         import warnings
 
-        layers1_0: BasicLayer = self.swinViT.layers1[0]  # type: ignore[assignment]
-        layers2_0: BasicLayer = self.swinViT.layers2[0]  # type: ignore[assignment]
-        layers3_0: BasicLayer = self.swinViT.layers3[0]  # type: ignore[assignment]
-        layers4_0: BasicLayer = self.swinViT.layers4[0]  # type: ignore[assignment]
         wstate = weights["state_dict"]
 
         def _stage_is_hyena(stage_layer: BasicLayer) -> bool:
@@ -356,12 +304,9 @@ class SwinUNETR(nn.Module):
             self.swinViT.patch_embed.proj.weight.copy_(wstate["module.patch_embed.proj.weight"])
             self.swinViT.patch_embed.proj.bias.copy_(wstate["module.patch_embed.proj.bias"])
 
-            for layer_name, stage in [
-                ("layers1", layers1_0),
-                ("layers2", layers2_0),
-                ("layers3", layers3_0),
-                ("layers4", layers4_0),
-            ]:
+            for i in range(self.swinViT.num_layers):
+                layer_name = f"layers{i + 1}"
+                stage: BasicLayer = getattr(self.swinViT, layer_name)[0]
                 if _stage_is_hyena(stage):
                     warnings.warn(
                         f"Skipping {layer_name} block weights: stage uses HyenaTransformerBlock, "
@@ -381,12 +326,13 @@ class SwinUNETR(nn.Module):
     @torch.jit.unused
     def _check_input_size(self, spatial_shape):
         img_size = np.array(spatial_shape)
-        remainder = (img_size % np.power(self.patch_size, 5)) > 0
+        divisor = self.patch_size * 2**self.swinViT.num_layers
+        remainder = (img_size % divisor) > 0
         if remainder.any():
             wrong_dims = (np.where(remainder)[0] + 2).tolist()
             raise ValueError(
                 f"spatial dimensions {wrong_dims} of input image (spatial shape: {spatial_shape})"
-                f" must be divisible by {self.patch_size}**5."
+                f" must be divisible by {divisor}."
             )
 
     def forward(self, x_in):
@@ -394,15 +340,12 @@ class SwinUNETR(nn.Module):
             self._check_input_size(x_in.shape[2:])
         hidden_states_out = self.swinViT(x_in, self.normalize)
         enc0 = self.encoder1(x_in)
-        enc1 = self.encoder2(hidden_states_out[0])
-        enc2 = self.encoder3(hidden_states_out[1])
-        enc3 = self.encoder4(hidden_states_out[2])
-        dec4 = self.encoder10(hidden_states_out[4])
-        dec3 = self.decoder5(dec4, hidden_states_out[3])
-        dec2 = self.decoder4(dec3, enc3)
-        dec1 = self.decoder3(dec2, enc2)
-        dec0 = self.decoder2(dec1, enc1)
-        out = self.decoder1(dec0, enc0)
+        skips = [getattr(self, name)(hidden_states_out[i]) for i, name in enumerate(self._skip_names)]
+        skips.append(hidden_states_out[-2])
+        out = self.encoder10(hidden_states_out[-1])
+        for i in range(len(skips), 0, -1):
+            out = getattr(self, f"decoder{i + 1}")(out, skips[i - 1])
+        out = self.decoder1(out, enc0)
         logits = self.out(out)
         return logits
 
@@ -1116,7 +1059,7 @@ class SwinTransformer(nn.Module):
             embed_dim: number of linear projection output channels.
             window_size: local window size.
             patch_size: patch size.
-            depths: number of layers in each stage.
+            depths: number of blocks per stage. The sequence length sets the number of stages.
             num_heads: number of attention heads.
             mlp_ratio: ratio of mlp hidden dim to embedding dim.
             qkv_bias: add a learnable bias to query, key, value.
@@ -1133,7 +1076,7 @@ class SwinTransformer(nn.Module):
             use_v2: using swinunetr_v2, which adds a residual convolution block at the beginning of each swin stage.
             use_hyena: build :class:`HyenaTransformerBlock` instead of :class:`SwinTransformerBlock`
                 in every stage. See :class:`SwinUNETR` for paper-variant patterns.
-            hyena_stages: optional per-stage override (4-tuple of bools); a stage flagged ``True``
+            hyena_stages: optional per-stage override (one bool per stage); a stage flagged ``True``
                 builds a Hyena block regardless of ``use_hyena``, and a stage flagged ``False``
                 builds a Swin block regardless of ``use_hyena``. ``None`` falls back to ``use_hyena``
                 for all stages.
@@ -1147,6 +1090,10 @@ class SwinTransformer(nn.Module):
 
         super().__init__()
         self.num_layers = len(depths)
+        if self.num_layers == 0 or any(depth < 1 for depth in depths):
+            raise ValueError("depths must contain at least one stage and all depths must be positive.")
+        if len(num_heads) != self.num_layers:
+            raise ValueError("num_heads must have the same length as depths.")
         self.embed_dim = embed_dim
         self.patch_norm = patch_norm
         self.window_size = window_size
@@ -1178,6 +1125,10 @@ class SwinTransformer(nn.Module):
                             "Use embed_dim that is a multiple of 12 (the SwinUNETR default check)."
                         )
 
+        for i, heads in enumerate(num_heads):
+            if not self._per_stage_hyena[i] and (heads < 1 or (embed_dim * 2**i) % heads):
+                raise ValueError(f"num_heads[{i}] must be positive and divide the stage width {embed_dim * 2**i}.")
+
         self.patch_embed = PatchEmbed(
             patch_size=self.patch_size,
             in_chans=in_chans,
@@ -1188,15 +1139,6 @@ class SwinTransformer(nn.Module):
         self.pos_drop = nn.Dropout(p=drop_rate)
         dpr = [x.item() for x in torch.linspace(0, drop_path_rate, sum(depths))]
         self.use_v2 = use_v2
-        self.layers1 = nn.ModuleList()
-        self.layers2 = nn.ModuleList()
-        self.layers3 = nn.ModuleList()
-        self.layers4 = nn.ModuleList()
-        if self.use_v2:
-            self.layers1c = nn.ModuleList()
-            self.layers2c = nn.ModuleList()
-            self.layers3c = nn.ModuleList()
-            self.layers4c = nn.ModuleList()
         down_sample_mod = look_up_option(downsample, MERGING_MODE) if isinstance(downsample, str) else downsample
         for i_layer in range(self.num_layers):
             layer = BasicLayer(
@@ -1226,14 +1168,7 @@ class SwinTransformer(nn.Module):
                 hyena_short_conv_fft_chunks=hyena_short_conv_fft_chunks,
                 use_flash_attention=use_flash_attention,
             )
-            if i_layer == 0:
-                self.layers1.append(layer)
-            elif i_layer == 1:
-                self.layers2.append(layer)
-            elif i_layer == 2:
-                self.layers3.append(layer)
-            elif i_layer == 3:
-                self.layers4.append(layer)
+            self.add_module(f"layers{i_layer + 1}", nn.ModuleList([layer]))
             if self.use_v2:
                 layerc = UnetrBasicBlock(
                     spatial_dims=spatial_dims,
@@ -1244,14 +1179,7 @@ class SwinTransformer(nn.Module):
                     norm_name="instance",
                     res_block=True,
                 )
-                if i_layer == 0:
-                    self.layers1c.append(layerc)
-                elif i_layer == 1:
-                    self.layers2c.append(layerc)
-                elif i_layer == 2:
-                    self.layers3c.append(layerc)
-                elif i_layer == 3:
-                    self.layers4c.append(layerc)
+                self.add_module(f"layers{i_layer + 1}c", nn.ModuleList([layerc]))
 
         self.num_features = int(embed_dim * 2 ** (self.num_layers - 1))
 
@@ -1271,26 +1199,14 @@ class SwinTransformer(nn.Module):
         return x
 
     def forward(self, x, normalize=True):
-        x0 = self.patch_embed(x)
-        x0 = self.pos_drop(x0)
-        x0_out = self.proj_out(x0, normalize)
-        if self.use_v2:
-            x0 = self.layers1c[0](x0.contiguous())
-        x1 = self.layers1[0](x0.contiguous())
-        x1_out = self.proj_out(x1, normalize)
-        if self.use_v2:
-            x1 = self.layers2c[0](x1.contiguous())
-        x2 = self.layers2[0](x1.contiguous())
-        x2_out = self.proj_out(x2, normalize)
-        if self.use_v2:
-            x2 = self.layers3c[0](x2.contiguous())
-        x3 = self.layers3[0](x2.contiguous())
-        x3_out = self.proj_out(x3, normalize)
-        if self.use_v2:
-            x3 = self.layers4c[0](x3.contiguous())
-        x4 = self.layers4[0](x3.contiguous())
-        x4_out = self.proj_out(x4, normalize)
-        return [x0_out, x1_out, x2_out, x3_out, x4_out]
+        x = self.pos_drop(self.patch_embed(x))
+        outputs = [self.proj_out(x, normalize)]
+        for i in range(1, self.num_layers + 1):
+            if self.use_v2:
+                x = getattr(self, f"layers{i}c")[0](x.contiguous())
+            x = getattr(self, f"layers{i}")[0](x.contiguous())
+            outputs.append(self.proj_out(x, normalize))
+        return outputs
 
 
 def filter_swinunetr(key, value):
