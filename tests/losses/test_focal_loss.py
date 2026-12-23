@@ -430,6 +430,16 @@ class TestFocalLossInvalidParams(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "gamma must be"):
             FocalLoss(gamma=gamma)
 
+    @parameterized.expand([(torch.tensor(2, dtype=torch.uint64),), (torch.tensor(2.0),), (np.array(2.0),)])
+    def test_valid_scalar_gamma(self, gamma):
+        """A valid 0-d tensor/array gamma, including uint64, is accepted.
+
+        Args:
+            gamma: the valid gamma value under test.
+        """
+        loss = FocalLoss(gamma=gamma)
+        self.assertEqual(loss.gamma, 2)
+
     @parameterized.expand(
         [
             (-0.5,),

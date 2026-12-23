@@ -121,6 +121,10 @@ class FocalLoss(_Loss):
             >>> fl(pred, grnd)
         """
         super().__init__(reduction=LossReduction(reduction).value)
+        # Normalize 0-d tensor/array gamma to a plain number: some dtypes
+        # (e.g. uint64) do not support comparison on CPU.
+        if getattr(gamma, "ndim", None) == 0:
+            gamma = gamma.item()  # type: ignore[attr-defined]
         if not (gamma >= 0) or gamma == float("inf"):
             raise ValueError(f"gamma must be a non-negative finite value, got {gamma}.")
         if alpha is not None:
