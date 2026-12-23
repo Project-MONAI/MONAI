@@ -52,6 +52,22 @@ class TestGetExtremePoints(unittest.TestCase):
         result = get_extreme_points(**input_data)
         self.assertEqual(result, expected)
 
+    @parameterized.expand([[p] for p in TEST_NDARRAYS])
+    def test_pert_is_symmetric(self, p):
+        # a single foreground pixel, so every extreme point is that pixel plus the perturbation
+        center, pert = 20, 5.0
+        img = np.zeros((2 * center + 1, 2 * center + 1))
+        img[center, center] = 1
+        rand_state = np.random.RandomState(0)
+        offsets = []
+        for _ in range(20):
+            points = get_extreme_points(p(img), rand_state=rand_state, pert=pert)
+            offsets.extend(np.asarray(points).ravel() - center)
+        offsets = np.asarray(offsets)
+        self.assertTrue((np.abs(offsets) <= pert).all(), f"offsets outside +-{pert}: {offsets}")
+        self.assertTrue((offsets < 0).any(), "points are never moved towards the origin")
+        self.assertTrue((offsets > 0).any(), "points are never moved away from the origin")
+
 
 if __name__ == "__main__":
     unittest.main()

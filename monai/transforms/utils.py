@@ -1751,7 +1751,7 @@ def get_extreme_points(
         pt = []
         for j in range(img.ndim):
             # add +- pert to each dimension
-            val = int(indices[j][idx] + 2.0 * pert * (rand_state.rand() if rand_state is not None else 0.5 - 0.5))
+            val = int(indices[j][idx] + 2.0 * pert * ((rand_state.rand() if rand_state is not None else 0.5) - 0.5))
             val = max(val, 0)
             val = min(val, img.shape[j] - 1)
             pt.append(val)
