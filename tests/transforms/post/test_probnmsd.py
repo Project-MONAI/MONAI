@@ -72,7 +72,7 @@ class TestProbNMS(unittest.TestCase):
     def test_output(self, class_args, probs_map, expected):
         nms = ProbNMSD(keys="prob_map", **class_args)
         output = nms(probs_map)
-        np.testing.assert_allclose(output["prob_map"], expected)
+        np.testing.assert_allclose(output["prob_map"], expected, rtol=1e-5)  # smoothing is computed in float32
 
 
 if __name__ == "__main__":

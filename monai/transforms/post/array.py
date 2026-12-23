@@ -967,10 +967,12 @@ class ProbNMS(Transform):
         prob_map: the input probabilities map, it must have shape (H[, W, ...]).
         """
         if self.sigma != 0:
-            if not isinstance(prob_map, torch.Tensor):
+            # the filter casts its kernel to the input dtype, an integer kernel would be all zeros
+            if not isinstance(prob_map, torch.Tensor) or not prob_map.is_floating_point():
                 prob_map = torch.as_tensor(prob_map, dtype=torch.float)
             self.filter.to(prob_map.device)
-            prob_map = self.filter(prob_map)
+            # GaussianFilter expects the batch and channel dimensions
+            prob_map = self.filter(prob_map[None, None])[0, 0]
 
         prob_map_shape = prob_map.shape
 
