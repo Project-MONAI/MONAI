@@ -82,7 +82,8 @@ class FocalLoss(_Loss):
             include_background: if False, channel index 0 (background category) is excluded from the loss calculation.
                 If False, `alpha` is invalid when using softmax unless `alpha` is a sequence (explicit class weights).
             to_onehot_y: whether to convert the label `y` into the one-hot format. Defaults to False.
-            gamma: value of the exponent gamma in the definition of the Focal loss. Defaults to 2.
+            gamma: value of the exponent gamma in the definition of the Focal loss. Must be a non-negative
+                finite value. Defaults to 2.
             alpha: value of the alpha in the definition of the alpha-balanced Focal loss.
                 The value should be in [0, 1].
                 If a sequence is provided, its length must match the number of classes
@@ -107,6 +108,10 @@ class FocalLoss(_Loss):
                 or boundary artifacts. For federated or aggregated settings, ensure all clients use the same
                 ignore_index to keep loss values comparable.
 
+        Raises:
+            ValueError: When ``gamma`` is negative, NaN, or infinite.
+            ValueError: When ``alpha`` or any of its values is outside the range [0, 1].
+
         Example:
             >>> import torch
             >>> from monai.losses import FocalLoss
@@ -116,6 +121,20 @@ class FocalLoss(_Loss):
             >>> fl(pred, grnd)
         """
         super().__init__(reduction=LossReduction(reduction).value)
+        # Normalize 0-d tensor/array gamma to a plain number: some dtypes
+        # (e.g. uint64) do not support comparison on CPU.
+        if getattr(gamma, "ndim", None) == 0:
+            gamma = gamma.item()  # type: ignore[attr-defined]
+        if not (gamma >= 0) or gamma == float("inf"):
+            raise ValueError(f"gamma must be a non-negative finite value, got {gamma}.")
+        if alpha is not None:
+            is_scalar = isinstance(alpha, (float, int)) or getattr(alpha, "ndim", None) == 0
+            alpha_values = [alpha] if is_scalar else list(alpha)  # type: ignore[arg-type]
+            # Compare plain numbers: some tensor dtypes (e.g. uint64) do not support
+            # comparison on CPU, while oversized ints must not go through float().
+            alpha_values = [a.item() if getattr(a, "ndim", None) == 0 else a for a in alpha_values]
+            if any(not (0 <= a <= 1) for a in alpha_values):  # type: ignore[operator]
+                raise ValueError(f"alpha must be in the range [0, 1], got {alpha}.")
         self.include_background = include_background
         self.to_onehot_y = to_onehot_y
         self.gamma = gamma
