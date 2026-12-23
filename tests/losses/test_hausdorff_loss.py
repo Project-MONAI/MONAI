@@ -252,5 +252,21 @@ class TesLogtHausdorffDTLoss(unittest.TestCase):
             loss.forward(chn_input, chn_target)
 
 
+class TestHausdorffLossInvalidAlpha(unittest.TestCase):
+    """A non-positive or non-finite alpha must raise instead of silently giving a wrong loss."""
+
+    @parameterized.expand([(0.0,), (-1.0,), (float("nan"),), (float("inf"),)])
+    def test_invalid_alpha_raises(self, alpha):
+        """Both Hausdorff losses reject an alpha that is not a positive finite number.
+
+        Args:
+            alpha: the invalid alpha value under test.
+        """
+        with self.assertRaisesRegex(ValueError, "alpha should be a positive finite number"):
+            HausdorffDTLoss(alpha=alpha)
+        with self.assertRaisesRegex(ValueError, "alpha should be a positive finite number"):
+            LogHausdorffDTLoss(alpha=alpha)
+
+
 if __name__ == "__main__":
     unittest.main()
