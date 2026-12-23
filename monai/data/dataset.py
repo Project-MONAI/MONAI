@@ -1747,3 +1747,53 @@ class GDSDataset(PersistentDataset[T_co]):
             return self._meta_cache[meta_hash_file_name]
         else:
             return torch.load(self.cache_dir / meta_hash_file_name, weights_only=True)
+
+
+class PersistentCacheDataset(PersistentDataset[T_co]):
+    """
+    A hybrid of :class:`PersistentDataset` and :class:`CacheDataset`.
+
+    Deterministic transforms are cached persistently on disk (via :class:`PersistentDataset`)
+    and optionally kept in memory up to ``cache_num`` items (or ``cache_rate`` of the dataset)
+    to avoid repeated disk I/O across epochs.
+    """
+
+    def __init__(
+        self,
+        data: Sequence,
+        transform: Sequence[Callable] | Callable | None = None,
+        cache_dir: Path | str | None = None,
+        cache_num: int = sys.maxsize,
+        cache_rate: float = 1.0,
+        hash_func: Callable[..., bytes] = pickle_hashing,
+        pickle_module: str = "pickle",
+        pickle_protocol: int = pickle.HIGHEST_PROTOCOL,
+        hash_transform: Callable[..., bytes] | None = None,
+        reset_ops_id: bool = False,
+        **kwargs,
+    ) -> None:
+        super().__init__(
+            data=data,
+            transform=transform,
+            cache_dir=cache_dir,
+            hash_func=hash_func,
+            pickle_module=pickle_module,
+            pickle_protocol=pickle_protocol,
+            hash_transform=hash_transform,
+            reset_ops_id=reset_ops_id,
+            **kwargs,
+        )
+        self.cache_num = min(int(cache_num), int(len(data) * cache_rate), len(data))
+        self._mem_cache: dict[int, T_co] = {}
+
+    def _transform(self, index: int):
+        if index in self._mem_cache:
+            data = self._mem_cache[index]
+            if self.transform is None:
+                return data
+            return self.transform(data) if not isinstance(self.transform, Compose) else self.transform(data)
+
+        item = super()._transform(index)
+        if len(self._mem_cache) < self.cache_num:
+            self._mem_cache[index] = item
+        return item
