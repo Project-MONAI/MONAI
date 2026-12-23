@@ -75,6 +75,7 @@ class TestMixOP(unittest.TestCase):
         self.assertEqual(result.shape, expected_shape)
 
     @parameterized.expand(TEST_CASES_3D)
+    @unittest.skipUnless(hasattr(torch.jit, "script"), "TorchScript is unavailable")
     def test_script(self, input_param, ops, weight, input_shape, expected_shape):
         net = MixedOp(ops=Cell.OPS3D, **input_param)
         test_script_save(net, torch.randn(input_shape), weight)
