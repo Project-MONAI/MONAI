@@ -158,17 +158,38 @@ class TestSlidingWindowInference(unittest.TestCase):
 
     @parameterized.expand([(torch.float32,), (torch.float64,)])
     def test_predictor_weighting_releases_temporary(self, predictor_dtype):
-        """Verify that weighted patches are released before the next prediction."""
+        """Verify that weighted patches are released before the next prediction.
+
+        Args:
+            predictor_dtype: Data type of the prediction, which may differ from the input tensor's dtype.
+        """
         image = torch.ones((1, 1, 8))
         weighted_refs: list[weakref.ReferenceType[torch.Tensor]] = []
 
         def predictor(data):
-            """Check the lifetime of the previous window's weighted prediction."""
+            """Check the lifetime of the previous window's weighted prediction.
+
+            Args:
+                data: Input window batch tensor.
+
+            Returns:
+                A cloned copy of the input window batch converted to ``predictor_dtype``.
+
+            Raises:
+                AssertionError: If any previously weighted patch is still referenced.
+            """
             self.assertTrue(all(ref() is None for ref in weighted_refs), "a weighted patch is still referenced")
             return data.to(predictor_dtype).clone()
 
         def record_weighted_patch(coords, z_scale, output, weighted):
-            """Record a weak reference without extending the patch's lifetime."""
+            """Record a weak reference without extending the patch's lifetime.
+
+            Args:
+                coords: Index slices for the windows in the batch.
+                z_scale: Spatial scaling factors for multi-resolution outputs, or None when no scaling is needed.
+                output: Output tensor into which the weighted windows are accumulated.
+                weighted: Weighted window batch tensor to record and accumulate.
+            """
             weighted_refs.append(weakref.ref(weighted))
             _compute_coords(coords, z_scale, output, weighted)
 
