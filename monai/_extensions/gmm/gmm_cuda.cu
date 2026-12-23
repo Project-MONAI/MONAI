@@ -60,10 +60,10 @@ __global__ void CovarianceReductionKernel(
   }
 
   for (int load = 0; load < load_count; load++) {
-    global_index += load * block_size;
+    int idx = idx + load * block_size;
 
-    if (global_index < element_count) {
-      int my_alpha = g_batch_alpha[global_index];
+    if (idx < element_count) {
+      int my_alpha = g_batch_alpha[idx];
 
       if (my_alpha != -1) {
         if (gaussian_index == (my_alpha & 15) + (my_alpha >> 4) * MIXTURE_COUNT) {
@@ -72,7 +72,7 @@ __global__ void CovarianceReductionKernel(
           feature[0] = 1;
 
           for (int i = 0; i < CHANNEL_COUNT; i++) {
-            feature[i + 1] = g_batch_image[global_index + i * element_count];
+            feature[i + 1] = g_batch_image[idx + i * element_count];
           }
 
           for (int index = 0, i = 0; i < CHANNEL_COUNT + 1; i++) {
@@ -101,7 +101,7 @@ __global__ void CovarianceReductionKernel(
     __syncthreads();
 
     if (warp_index == 0) {
-      matrix_component = s_matrix_component[lane_index];
+      matrix_component = (lane_index < warp_count) ? s_matrix_component[lane_index] : 0.0f;
       if (warp_count >= 32) {
         matrix_component += __SHFL_DOWN(matrix_component, 16);
       }
@@ -171,7 +171,7 @@ __global__ void CovarianceFinalizationKernel(const float* g_matrices, float* g_g
       __syncthreads();
 
       if (warp_index == 0) {
-        matrix_component = s_matrix_component[lane_index];
+        matrix_component = (lane_index < warp_count) ? s_matrix_component[lane_index] : 0.0f;
         if (warp_count >= 32) {
           matrix_component += __SHFL_DOWN(matrix_component, 16);
         }
@@ -231,6 +231,8 @@ __global__ void CovarianceFinalizationKernel(const float* g_matrices, float* g_g
     }
   }
 
+  __syncthreads();
+
   if (local_index < GMM_COMPONENT_COUNT) {
     g_batch_gmm[gmm_index * GMM_COMPONENT_COUNT + local_index] = s_gmm[local_index];
   }
@@ -268,7 +270,7 @@ __global__ void GMMFindSplit(GMMSplit_t* gmmSplit, int gmmK, float* gmm) {
   if (max_value == eigenvalue) {
     GMMSplit_t split;
 
-    float* average_feature = gmm + gmm_idx * GMM_COMPONENT_COUNT + 1;
+    float* average_feature = g_batch_gmm + gmm_idx * GMM_COMPONENT_COUNT + 1;
 
     split.idx = threadIdx.x;
     split.threshold = scalar_prod(average_feature, eigenvector);
@@ -295,8 +297,9 @@ __global__ void GMMDoSplit(const GMMSplit_t* gmmSplit, int k, const float* image
   int* s_linear = (int*)s_gmmSplit;
   int* g_linear = (int*)g_batch_gmmSplit;
 
-  if (threadIdx.x < MIXTURE_COUNT * sizeof(GMMSplit_t)) {
-    s_linear[threadIdx.x] = g_linear[threadIdx.x];
+  int copy_ints = (int)(MIXTURE_COUNT * sizeof(GMMSplit_t) / sizeof(int));
+  for (int i = threadIdx.x; i < copy_ints; i += BLOCK_SIZE) {
+    s_linear[i] = g_linear[i];
   }
 
   __syncthreads();
@@ -304,10 +307,10 @@ __global__ void GMMDoSplit(const GMMSplit_t* gmmSplit, int k, const float* image
   int index = threadIdx.x + blockIdx.x * BLOCK_SIZE * DO_SPLIT_DEGENERACY;
 
   for (int i = 0; i < DO_SPLIT_DEGENERACY; i++) {
-    index += BLOCK_SIZE;
+    int cur_index = cur_index + i * BLOCK_SIZE;
 
-    if (index < element_count) {
-      int my_alpha = g_batch_alpha[index];
+    if (cur_index < element_count) {
+      int my_alpha = g_batch_alpha[cur_index];
 
       if (my_alpha != -1) {
         int select = my_alpha & 15;
@@ -318,14 +321,14 @@ __global__ void GMMDoSplit(const GMMSplit_t* gmmSplit, int k, const float* image
           float feature[CHANNEL_COUNT];
 
           for (int i = 0; i < CHANNEL_COUNT; i++) {
-            feature[i] = g_batch_image[index + i * element_count];
+            feature[i] = g_batch_image[cur_index + i * element_count];
           }
 
           float value = scalar_prod(s_gmmSplit[select].eigenvector, feature);
 
           if (value > s_gmmSplit[select].threshold) {
             // assign pixel to new cluster
-            g_batch_alpha[index] = k + select;
+            g_batch_alpha[cur_index] = k + select;
           }
         }
       }
