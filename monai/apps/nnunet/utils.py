@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import copy
+from collections import defaultdict
 import glob
 import json
 import os
@@ -77,7 +78,7 @@ def create_new_data_copy(
         output_datafolder: output folder.
     """
     _index = 0
-    new_datalist_json: dict = {"training": [], test_key: []}
+    new_datalist_json: defaultdict[list] = defaultdict(list)
 
     for _key, _folder, _label_folder in list(
         zip(["training", test_key], ["imagesTr", "imagesTs"], ["labelsTr", "labelsTs"])
@@ -145,14 +146,14 @@ def create_new_data_copy(
             else:
                 new_datalist_json[_key].append({"image": datalist_json[_key][_k], "new_name": img_name})
 
-            ConfigParser.export_config_file(
-                config=new_datalist_json,
-                filepath=os.path.join(output_datafolder, "datalist.json"),
-                fmt="json",
-                sort_keys=True,
-                indent=4,
-                ensure_ascii=False,
-            )
+    ConfigParser.export_config_file(
+        config=new_datalist_json,
+        filepath=os.path.join(output_datafolder, "datalist.json"),
+        fmt="json",
+        sort_keys=True,
+        indent=4,
+        ensure_ascii=False,
+    )
 
     return
 
