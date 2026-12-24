@@ -129,6 +129,25 @@ class TestUpsample(unittest.TestCase):
             result = net(torch.randn(input_shape))
             self.assertEqual(result.shape, expected_shape, msg=str(input_param))
 
+    @parameterized.expand([(d, m) for d in (1, 2, 3) for m in ("nearest", "nearest-exact", "area")])
+    def test_interp_mode_without_align_corners(self, spatial_dims, interp_mode):
+        """These modes have no `align_corners` option, so the default value must not be passed on to PyTorch."""
+        net = UpSample(
+            spatial_dims, in_channels=1, mode="nontrainable", interp_mode=interp_mode, pre_conv=None, out_channels=1
+        )
+        x = torch.arange(2.0**spatial_dims).reshape(1, 1, *[2] * spatial_dims)
+        expected = x
+        for dim in range(2, spatial_dims + 2):
+            expected = expected.repeat_interleave(2, dim=dim)
+        torch.testing.assert_close(net(x), expected)
+
+    @parameterized.expand(
+        [(True, [0.0, 1.0, 2.0, 3.0]), (False, [0.0, 0.75, 2.25, 3.0]), (None, [0.0, 0.75, 2.25, 3.0])]
+    )
+    def test_linear_keeps_align_corners(self, align_corners, expected):
+        net = UpSample(1, 1, 1, mode="nontrainable", interp_mode="linear", align_corners=align_corners)
+        torch.testing.assert_close(net(torch.tensor([[[0.0, 3.0]]])), torch.tensor([[expected]]))
+
 
 if __name__ == "__main__":
     unittest.main()
