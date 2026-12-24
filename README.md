@@ -102,3 +102,7 @@ Ask and answer questions over on [MONAI's GitHub Discussions tab](https://github
 - conda-forge: <https://anaconda.org/conda-forge/monai>
 - Weekly previews: <https://pypi.org/project/monai-weekly/>
 - Docker Hub: <https://hub.docker.com/r/projectmonai/monai>
+
+## Quick Local Verification Note
+- Verify Python and PyTorch availability before running medical imaging pipelines.
+- Check MONAI version and GPU visibility in your local environment before training.
