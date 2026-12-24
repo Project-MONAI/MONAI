@@ -361,6 +361,7 @@ class nnUNetV2Runner:  # noqa: N801
             data_dir=data_dir,
             num_input_channels=num_input_channels,
             output_datafolder=raw_data_foldername,
+            skip_invalid_files=self.preprocessing_skip_invalid_files,
         )
 
     def convert_msd_dataset(self, data_dir: str, overwrite_id: str | None = None, n_proc: int = -1) -> None:
