@@ -14,6 +14,7 @@ from __future__ import annotations
 import glob
 import gzip
 import io
+import math
 import os
 import re
 import tempfile
@@ -810,7 +811,8 @@ class PydicomReader(ImageReader):
         # "00280030" is the tag of `PixelSpacing`
         spacing = metadata["00280030"]["Value"] if "00280030" in metadata else (1.0, 1.0)
         _ensure_finite_affine(tuple(spacing), "PydicomReader", "DICOM tag PixelSpacing (0028,0030)")
-        dr, dc = metadata.get("spacing", spacing)[:2]
+        spacing_values = metadata.get("spacing", spacing)
+        dr, dc = spacing_values[:2]
         _ensure_finite_affine((dr, dc), "PydicomReader", "spacing")
         affine[0, 0] = cx * dr
         affine[0, 1] = rx * dc
@@ -820,10 +822,10 @@ class PydicomReader(ImageReader):
         affine[1, 3] = sy
         affine[2, 0] = cz * dr
         affine[2, 1] = rz * dc
-        affine[2, 2] = 1.0
         affine[2, 3] = sz
 
         # 3d
+        multi_slice = False
         if "lastImagePositionPatient" in metadata:
             t1n, t2n, t3n = metadata["lastImagePositionPatient"]
             _ensure_finite_affine((t1n, t2n, t3n), "PydicomReader", "lastImagePositionPatient")
@@ -832,6 +834,23 @@ class PydicomReader(ImageReader):
                 affine[0, 2] = (t1n - sx) / (n - 1)
                 affine[1, 2] = (t2n - sy) / (n - 1)
                 affine[2, 2] = (t3n - sz) / (n - 1)
+                multi_slice = True
+
+        if not multi_slice:
+            nx, ny, nz = ry * cz - rz * cy, rz * cx - rx * cz, rx * cy - ry * cx
+            norm = math.hypot(nx, ny, nz)
+            if math.isfinite(norm) and norm > 0:
+                nx, ny, nz = nx / norm, ny / norm, nz / norm
+            elif norm == 0:
+                nx, ny, nz = 0.0, 0.0, 1.0
+            ds = 1.0
+            if len(spacing_values) >= 3:
+                _ensure_finite_affine((spacing_values[2],), "PydicomReader", "spacing")
+                if spacing_values[2] > 0:
+                    ds = float(spacing_values[2])
+            affine[0, 2] = nx * ds
+            affine[1, 2] = ny * ds
+            affine[2, 2] = nz * ds
 
         # finite inputs can still overflow, for example a large orientation times a large spacing
         _ensure_finite_affine(affine, "PydicomReader", "the affine matrix composed from the DICOM tags")
@@ -909,6 +928,13 @@ class PydicomReader(ImageReader):
         metadata = self._get_meta_dict(img)
         n_classes = len(img.SegmentSequence)
         array_data = self._get_array_data(img, filename)
+        if array_data.ndim == 2:
+            if n_classes > 1:
+                raise ValueError(
+                    f"dicom seg: {filename} has a single frame but {n_classes} declared segments; cannot map the frame."
+                )
+            # pydicom omits the frame axis for a single frame. Segment indexing expects it first.
+            array_data = array_data[None, ...]
         spatial_shape = list(array_data.shape)
         spatial_shape[0] = spatial_shape[0] // n_classes
 
