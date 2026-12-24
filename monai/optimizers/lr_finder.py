@@ -459,7 +459,7 @@ class LearningRateFinder:
 
         lrs = self.history["lr"]
         losses = self.history["loss"]
-        end_idx = len(lrs) - skip_end - 1
+        end_idx = max(len(lrs) - skip_end, 0)
         lrs = lrs[skip_start:end_idx]
         losses = losses[skip_start:end_idx]
 

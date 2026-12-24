@@ -104,5 +104,24 @@ class TestLRFinder(unittest.TestCase):
         lr_finder.reset()  # to reset the model and optimizer to their initial state
 
 
+class TestLRFinderHistory(unittest.TestCase):
+    """Tests for the history returned by ``LearningRateFinder``, using in-memory data."""
+
+    def test_get_lrs_and_losses_skip(self):
+        """Check trimming with no skip, a skip at both ends, and ``skip_end`` longer than the history."""
+        model = torch.nn.Linear(2, 2)
+        optimizer = torch.optim.SGD(model.parameters(), lr=1e-5)
+        data = [(torch.ones(2), torch.zeros(2))] * 4
+        lr_finder = LearningRateFinder(model, optimizer, torch.nn.MSELoss(), verbose=False)
+        lr_finder.range_test(DataLoader(data, batch_size=2), end_lr=1e-3, num_iter=5)
+        lrs, losses = lr_finder.history["lr"], lr_finder.history["loss"]
+        self.assertEqual(len(lrs), 5)
+
+        for skip_start, skip_end, expected in ((0, 0, slice(0, 5)), (1, 2, slice(1, 3)), (0, 6, slice(0, 0))):
+            with self.subTest(skip_start=skip_start, skip_end=skip_end):
+                result = lr_finder.get_lrs_and_losses(skip_start, skip_end)
+                self.assertEqual(result, (lrs[expected], losses[expected]))
+
+
 if __name__ == "__main__":
     unittest.main()
