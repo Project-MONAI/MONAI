@@ -11,6 +11,9 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
+import textwrap
 import unittest
 
 import torch
@@ -61,6 +64,26 @@ TEST_CASES_2D = [
 
 
 class TestMixOP(unittest.TestCase):
+    def test_import_without_jit_interface(self):
+        """Verify that DiNTS imports and runs in eager mode without torch.jit.interface."""
+        code = textwrap.dedent("""\
+            import torch
+
+            if hasattr(torch.jit, "interface"):
+                del torch.jit.interface
+
+            from monai.networks.nets.dints import Cell, StemTS
+
+            assert not hasattr(torch.jit, "interface")
+            x = torch.arange(4, dtype=torch.float32).reshape(1, 1, 2, 2)
+            cell = Cell(c_prev=1, c=1, rate=0, arch_code_c=[1, 0], spatial_dims=2)
+            stem = StemTS(torch.nn.Identity())
+            torch.testing.assert_close(cell(x, None), x)
+            torch.testing.assert_close(stem(x), x)
+            """)
+        result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     @parameterized.expand(TEST_CASES_3D)
     def test_mixop_3d(self, input_param, ops, weight, input_shape, expected_shape):
         net = MixedOp(ops=Cell.OPS3D, **input_param)
@@ -75,6 +98,7 @@ class TestMixOP(unittest.TestCase):
         self.assertEqual(result.shape, expected_shape)
 
     @parameterized.expand(TEST_CASES_3D)
+    @unittest.skipUnless(hasattr(torch.jit, "script"), "TorchScript is unavailable")
     def test_script(self, input_param, ops, weight, input_shape, expected_shape):
         net = MixedOp(ops=Cell.OPS3D, **input_param)
         test_script_save(net, torch.randn(input_shape), weight)

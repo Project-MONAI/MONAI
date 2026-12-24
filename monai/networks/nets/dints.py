@@ -40,15 +40,17 @@ __all__ = ["DiNTS", "TopologyConstruction", "TopologyInstance", "TopologySearch"
 # TODO: added temporarily for PyTorch 2.14 warnings, remove when factoring out deprecated Torchscript components
 with warnings.catch_warnings():
     warnings.simplefilter("ignore")
+    # PyTorch 2.16 removed torch.jit.interface. Keep the module classes intact in eager mode.
+    _jit_interface = getattr(torch.jit, "interface", lambda cls: cls)
 
-    @torch.jit.interface
+    @_jit_interface
     class CellInterface(torch.nn.Module):
         """interface for torchscriptable Cell"""
 
         def forward(self, x: torch.Tensor, weight: torch.Tensor | None) -> torch.Tensor:  # type: ignore
             pass
 
-    @torch.jit.interface
+    @_jit_interface
     class StemInterface(torch.nn.Module):
         """interface for torchscriptable Stem"""
 

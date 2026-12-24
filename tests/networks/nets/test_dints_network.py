@@ -370,6 +370,7 @@ class TestDintsGraphBreaks(unittest.TestCase):
 
 class TestDintsTS(unittest.TestCase):
     @parameterized.expand(TEST_CASES_3D + TEST_CASES_2D)
+    @unittest.skipUnless(hasattr(torch.jit, "script"), "TorchScript is unavailable")
     def test_script(self, dints_grid_params, dints_params, input_shape, _):
         grid = TopologyInstance(**dints_grid_params)
         dints_grid_params["device"] = "cpu"
