@@ -18,7 +18,8 @@ import unittest
 import numpy as np
 from parameterized import parameterized
 
-from monai.data import PydicomReader
+from monai.data import MetaTensor, PydicomReader
+from monai.transforms import Spacing
 from monai.utils import MetaKeys
 from tests.test_utils import SkipIfNoModule
 
@@ -114,7 +115,7 @@ class TestPydicomReaderAffine(unittest.TestCase):
 @SkipIfNoModule("pydicom")
 class TestPydicomReaderSegmentation(unittest.TestCase):
     @staticmethod
-    def _write_seg(path, frames, bits, n_segments=1):
+    def _write_seg(path, frames, bits, n_segments=1, orientation=(1, 0, 0, 0, 1, 0), slice_thickness=3.0):
         from pydicom.dataset import Dataset, FileDataset, FileMetaDataset
         from pydicom.uid import ExplicitVRLittleEndian, SegmentationStorage, generate_uid
 
@@ -150,10 +151,12 @@ class TestPydicomReaderSegmentation(unittest.TestCase):
             segment.SegmentLabel = "mask" if n_segments == 1 else f"mask_{idx}"
             segments.append(segment)
         ds.SegmentSequence = segments
-        shared, orientation, measures = Dataset(), Dataset(), Dataset()
-        orientation.ImageOrientationPatient = [1, 0, 0, 0, 1, 0]
-        measures.PixelSpacing, measures.SliceThickness = [1.5, 2.0], 3.0
-        shared.PlaneOrientationSequence = [orientation]
+        shared, orient_ds, measures = Dataset(), Dataset(), Dataset()
+        orient_ds.ImageOrientationPatient = list(orientation)
+        measures.PixelSpacing = [1.5, 2.0]
+        if slice_thickness is not None:
+            measures.SliceThickness = slice_thickness
+        shared.PlaneOrientationSequence = [orient_ds]
         shared.PixelMeasuresSequence = [measures]
         ds.SharedFunctionalGroupsSequence = [shared]
         ds.PerFrameFunctionalGroupsSequence = []
@@ -188,6 +191,21 @@ class TestPydicomReaderSegmentation(unittest.TestCase):
             reader = PydicomReader()
             with self.assertRaisesRegex(ValueError, "single frame.*2 declared segments"):
                 reader.get_data(reader.read(path))
+
+    @parameterized.expand([(3.0, [-3.0, 0.0, 0.0], 3.0), (None, [-1.0, 0.0, 0.0], 1.0)])
+    def test_single_frame_sagittal_affine_and_spacing(self, slice_thickness, expected_col2, expected_z):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "seg_sagittal.dcm")
+            self._write_seg(path, frames=1, bits=8, orientation=(0, 1, 0, 0, 0, 1), slice_thickness=slice_thickness)
+            reader = PydicomReader()
+            data, metadata = reader.get_data(reader.read(path))
+
+        affine = metadata[MetaKeys.AFFINE]
+        np.testing.assert_allclose(affine[:3, 2], expected_col2)
+        np.testing.assert_allclose(metadata["spacing"], [2.0, 1.5, expected_z])
+        self.assertGreater(abs(np.linalg.det(affine[:3, :3])), 0.0)
+        resampled = Spacing(pixdim=(1.0, 1.0, 1.0))(MetaTensor(data.transpose(3, 0, 1, 2), affine=affine))
+        self.assertEqual(resampled.ndim, 4)
 
 
 if __name__ == "__main__":
