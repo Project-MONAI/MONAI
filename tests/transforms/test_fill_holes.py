@@ -167,6 +167,16 @@ TEST_CASE_22 = [
     torch.tensor([grid_1_raw, grid_3_raw, grid_2_raw]),
 ]
 
+grid_8 = torch.tensor([[[1, 1, 1], [1, 2, 1], [1, 1, 1]]])
+grid_9 = torch.tensor([[[1, 1, 1, 1], [1, 0, 2, 1], [1, 1, 1, 1]]])
+grid_10 = torch.tensor([[[1, 1, 1, 1], [1, 1, 2, 1], [1, 1, 1, 1]]])
+
+TEST_CASE_23 = ["enclosed_other_label_is_preserved", {}, grid_8, grid_8]
+
+TEST_CASE_24 = ["enclosed_background_filled_other_label_preserved", {}, grid_9, grid_10]
+
+TEST_CASE_25 = ["empty_applied_labels_is_no_op", {"applied_labels": []}, grid_1, grid_1]
+
 VALID_CASES = [
     TEST_CASE_0,
     TEST_CASE_1,
@@ -191,6 +201,9 @@ VALID_CASES = [
     TEST_CASE_20,
     TEST_CASE_21,
     TEST_CASE_22,
+    TEST_CASE_23,
+    TEST_CASE_24,
+    TEST_CASE_25,
 ]
 
 

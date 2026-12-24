@@ -562,7 +562,7 @@ class FillHoles(Transform):
                 Accepted values are ranging from  1 to input.ndim. Defaults to a full connectivity of ``input.ndim``.
         """
         super().__init__()
-        self.applied_labels = ensure_tuple(applied_labels) if applied_labels else None
+        self.applied_labels = ensure_tuple(applied_labels) if applied_labels is not None else None
         self.connectivity = connectivity
 
     def __call__(self, img: NdarrayOrTensor) -> NdarrayOrTensor:

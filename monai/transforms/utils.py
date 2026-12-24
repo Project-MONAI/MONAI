@@ -1702,7 +1702,10 @@ def fill_holes(
         if is_one_hot:
             img_arr[label] = np.logical_not(tmp)
         else:
-            img_arr[0, np.logical_not(tmp)] = label
+            # Only enclosed background voxels are holes. Voxels carrying a
+            # different label must be preserved, for example a small core
+            # label nested inside a surrounding label.
+            img_arr[0, np.logical_not(tmp) & (img_arr[0] == background_label)] = label
 
     return img_arr
 
