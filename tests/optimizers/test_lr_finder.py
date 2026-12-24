@@ -105,7 +105,10 @@ class TestLRFinder(unittest.TestCase):
 
 
 class TestLRFinderHistory(unittest.TestCase):
+    """Tests for the history returned by ``LearningRateFinder``, using in-memory data."""
+
     def test_get_lrs_and_losses_skip(self):
+        """Check trimming with no skip, a skip at both ends, and ``skip_end`` longer than the history."""
         model = torch.nn.Linear(2, 2)
         optimizer = torch.optim.SGD(model.parameters(), lr=1e-5)
         data = [(torch.ones(2), torch.zeros(2))] * 4
