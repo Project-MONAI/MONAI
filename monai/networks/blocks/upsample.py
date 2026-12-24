@@ -80,7 +80,7 @@ class UpSample(nn.Sequential):
                 The interpolation mode. Defaults to ``"linear"``.
                 See also: https://pytorch.org/docs/stable/generated/torch.nn.Upsample.html
             align_corners: set the align_corners parameter of `torch.nn.Upsample`. Defaults to True.
-                Only used in the "nontrainable" mode, and ignored if ``interp_mode`` is not linear or bicubic.
+                Only used in the "nontrainable" mode, and ignored if ``interp_mode`` is nearest, nearest-exact or area.
             bias: whether to have a bias term in the default preconv and deconv layers. Defaults to True.
             apply_pad_pool: if True the upsampled tensor is padded then average pooling is applied with a kernel the
                 size of `scale_factor` with a stride of 1. See also: :py:class:`monai.networks.blocks.SubpixelUpsample`.
