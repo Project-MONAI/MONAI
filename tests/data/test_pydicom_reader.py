@@ -113,8 +113,8 @@ class TestPydicomReaderAffine(unittest.TestCase):
 
 @SkipIfNoModule("pydicom")
 class TestPydicomReaderSegmentation(unittest.TestCase):
-    @parameterized.expand([(1, 1), (2, 1), (1, 8), (2, 8)])
-    def test_frame_axis(self, frames, bits):
+    @staticmethod
+    def _write_seg(path, frames, bits, n_segments=1):
         from pydicom.dataset import Dataset, FileDataset, FileMetaDataset
         from pydicom.uid import ExplicitVRLittleEndian, SegmentationStorage, generate_uid
 
@@ -124,46 +124,54 @@ class TestPydicomReaderSegmentation(unittest.TestCase):
         meta.MediaStorageSOPClassUID = SegmentationStorage
         meta.MediaStorageSOPInstanceUID = generate_uid()
         meta.TransferSyntaxUID = ExplicitVRLittleEndian
+        ds = FileDataset(path, {}, file_meta=meta, preamble=b"\0" * 128)
+        ds.SOPClassUID, ds.SOPInstanceUID = meta.MediaStorageSOPClassUID, meta.MediaStorageSOPInstanceUID
+        ds.Modality = "SEG"
+        ds.NumberOfFrames, ds.Rows, ds.Columns = pixels.shape
+        ds.SamplesPerPixel = 1
+        ds.PhotometricInterpretation = "MONOCHROME2"
+        ds.BitsAllocated = ds.BitsStored = bits
+        ds.HighBit = bits - 1
+        ds.PixelRepresentation = 0
+        if bits == 1:
+            ds.SegmentationType = "BINARY"
+            pixels = (pixels % 7 == 1).astype(np.uint8)
+            ds.PixelData = np.packbits(pixels, bitorder="little").tobytes()
+        else:
+            ds.SegmentationType = "FRACTIONAL"
+            ds.SegmentationFractionalType = "PROBABILITY"
+            ds.MaximumFractionalValue = 255
+            ds.PixelData = pixels.tobytes()
+
+        segments = []
+        for idx in range(1, n_segments + 1):
+            segment = Dataset()
+            segment.SegmentNumber = idx
+            segment.SegmentLabel = "mask" if n_segments == 1 else f"mask_{idx}"
+            segments.append(segment)
+        ds.SegmentSequence = segments
+        shared, orientation, measures = Dataset(), Dataset(), Dataset()
+        orientation.ImageOrientationPatient = [1, 0, 0, 0, 1, 0]
+        measures.PixelSpacing, measures.SliceThickness = [1.5, 2.0], 3.0
+        shared.PlaneOrientationSequence = [orientation]
+        shared.PixelMeasuresSequence = [measures]
+        ds.SharedFunctionalGroupsSequence = [shared]
+        ds.PerFrameFunctionalGroupsSequence = []
+        for i in range(frames):
+            frame, reference, position = Dataset(), Dataset(), Dataset()
+            reference.ReferencedSegmentNumber = 1
+            position.ImagePositionPatient = [0, 0, 3 * i]
+            frame.SegmentIdentificationSequence = [reference]
+            frame.PlanePositionSequence = [position]
+            ds.PerFrameFunctionalGroupsSequence.append(frame)
+        ds.save_as(path)
+        return pixels
+
+    @parameterized.expand([(1, 1), (2, 1), (1, 8), (2, 8)])
+    def test_frame_axis(self, frames, bits):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "seg.dcm")
-            ds = FileDataset(path, {}, file_meta=meta, preamble=b"\0" * 128)
-            ds.SOPClassUID, ds.SOPInstanceUID = meta.MediaStorageSOPClassUID, meta.MediaStorageSOPInstanceUID
-            ds.Modality = "SEG"
-            ds.NumberOfFrames, ds.Rows, ds.Columns = pixels.shape
-            ds.SamplesPerPixel = 1
-            ds.PhotometricInterpretation = "MONOCHROME2"
-            ds.BitsAllocated = ds.BitsStored = bits
-            ds.HighBit = bits - 1
-            ds.PixelRepresentation = 0
-            if bits == 1:
-                ds.SegmentationType = "BINARY"
-                pixels = (pixels % 7 == 1).astype(np.uint8)
-                ds.PixelData = np.packbits(pixels, bitorder="little").tobytes()
-            else:
-                ds.SegmentationType = "FRACTIONAL"
-                ds.SegmentationFractionalType = "PROBABILITY"
-                ds.MaximumFractionalValue = 255
-                ds.PixelData = pixels.tobytes()
-
-            segment = Dataset()
-            segment.SegmentNumber, segment.SegmentLabel = 1, "mask"
-            ds.SegmentSequence = [segment]
-            shared, orientation, measures = Dataset(), Dataset(), Dataset()
-            orientation.ImageOrientationPatient = [1, 0, 0, 0, 1, 0]
-            measures.PixelSpacing, measures.SliceThickness = [1.5, 2.0], 3.0
-            shared.PlaneOrientationSequence = [orientation]
-            shared.PixelMeasuresSequence = [measures]
-            ds.SharedFunctionalGroupsSequence = [shared]
-            ds.PerFrameFunctionalGroupsSequence = []
-            for i in range(frames):
-                frame, reference, position = Dataset(), Dataset(), Dataset()
-                reference.ReferencedSegmentNumber = 1
-                position.ImagePositionPatient = [0, 0, 3 * i]
-                frame.SegmentIdentificationSequence = [reference]
-                frame.PlanePositionSequence = [position]
-                ds.PerFrameFunctionalGroupsSequence.append(frame)
-            ds.save_as(path)
-
+            pixels = self._write_seg(path, frames, bits)
             reader = PydicomReader()
             data, metadata = reader.get_data(reader.read(path))
 
@@ -172,6 +180,14 @@ class TestPydicomReaderSegmentation(unittest.TestCase):
         self.assertEqual(tuple(metadata[MetaKeys.SPATIAL_SHAPE]), (6, 5, frames))
         self.assertEqual(metadata[MetaKeys.ORIGINAL_CHANNEL_DIM], -1)
         self.assertEqual(metadata["labels"], {"mask": 0})
+
+    def test_single_frame_multiple_segments_raises(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "seg_multi_class.dcm")
+            self._write_seg(path, frames=1, bits=8, n_segments=2)
+            reader = PydicomReader()
+            with self.assertRaisesRegex(ValueError, "single frame.*2 declared segments"):
+                reader.get_data(reader.read(path))
 
 
 if __name__ == "__main__":

@@ -910,6 +910,10 @@ class PydicomReader(ImageReader):
         n_classes = len(img.SegmentSequence)
         array_data = self._get_array_data(img, filename)
         if array_data.ndim == 2:
+            if n_classes > 1:
+                raise ValueError(
+                    f"dicom seg: {filename} has a single frame but {n_classes} declared segments; cannot map the frame."
+                )
             # pydicom omits the frame axis for a single frame. Segment indexing expects it first.
             array_data = array_data[None, ...]
         spatial_shape = list(array_data.shape)
