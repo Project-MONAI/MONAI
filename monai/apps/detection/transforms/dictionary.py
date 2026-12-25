@@ -455,6 +455,7 @@ class ZoomBoxd(MapTransform, InvertibleTransform):
         self.padding_mode = ensure_tuple_rep(padding_mode, len(self.image_keys))
         self.align_corners = ensure_tuple_rep(align_corners, len(self.image_keys))
         self.zoomer = Zoom(zoom=zoom, keep_size=keep_size, **kwargs)
+        self.zoom = self.zoomer.zoom
         self.keep_size = keep_size
 
     def __call__(self, data: Mapping[Hashable, torch.Tensor]) -> dict[Hashable, torch.Tensor]:
@@ -463,7 +464,8 @@ class ZoomBoxd(MapTransform, InvertibleTransform):
         # zoom box
         for box_key, box_ref_image_key in zip(self.box_keys, self.box_ref_image_keys):
             src_spatial_size = d[box_ref_image_key].shape[1:]
-            self.zoomer.zoom = _zoom_for_rounded_size(self.zoomer.zoom, src_spatial_size)  # type: ignore
+            # start from the configured zoom, `self.zoomer.zoom` was adjusted to the size of the previous image
+            self.zoomer.zoom = _zoom_for_rounded_size(self.zoom, src_spatial_size)  # type: ignore
             d[box_key] = ZoomBox(zoom=self.zoomer.zoom, keep_size=self.keep_size)(
                 d[box_key], src_spatial_size=src_spatial_size
             )

@@ -398,6 +398,16 @@ class TestBoxTransform(unittest.TestCase):
             self.assertEqual(result["image"].shape, (1, expected, expected))
             assert_allclose(result["boxes"], torch.tensor([[0.0, 0.0, expected, expected]]), atol=1e-3)
 
+    def test_zoom_reused_for_different_image_sizes(self):
+        transform = ZoomBoxd(
+            image_keys="image", box_keys="boxes", box_ref_image_keys="image", zoom=[1.15, 1.15], keep_size=False
+        )
+        for size, expected in ((100, 115), (30, 34), (100, 115)):
+            data = {"image": torch.ones(1, size, size), "boxes": torch.tensor([[0.0, 0.0, size, size]])}
+            result = transform(data)
+            self.assertEqual(tuple(result["image"].shape[1:]), (expected, expected))
+            assert_allclose(result["boxes"], torch.tensor([[0.0, 0.0, expected, expected]]), atol=1e-3)
+
     def test_crop_shape(self):
         tt = RandCropBoxByPosNegLabeld(
             image_keys=["image"],
