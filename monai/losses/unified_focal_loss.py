@@ -206,6 +206,12 @@ class AsymmetricUnifiedFocalLoss(_Loss):
             weight : weight for each loss function. Defaults to 0.5.
             gamma : value of the exponent gamma in the definition of the Focal loss. Defaults to 0.5.
             delta : weight of the background. Defaults to 0.7.
+            reduction: {``"none"``, ``"mean"``, ``"sum"``}
+                Specifies the reduction to apply to the output. Defaults to ``"mean"``.
+
+                - ``"none"``: no reduction over batch and channels, returns a tensor of shape [N, num_classes].
+                - ``"mean"``: the mean over the batch and channel dims.
+                - ``"sum"``: the sum over the batch and channel dims.
             ignore_index: single integer class index (or sentinel value) to ignore from the loss computation.
                 Voxels with this label are excluded from the loss, which is useful for padding, unlabeled regions,
                 or boundary artifacts. For federated or aggregated settings, ensure all clients use the same
@@ -225,8 +231,13 @@ class AsymmetricUnifiedFocalLoss(_Loss):
         self.gamma = gamma
         self.delta = delta
         self.weight: float = weight
-        self.asy_focal_loss = AsymmetricFocalLoss(to_onehot_y=False, gamma=self.gamma, delta=self.delta)
-        self.asy_focal_tversky_loss = AsymmetricFocalTverskyLoss(to_onehot_y=False, gamma=self.gamma, delta=self.delta)
+        # keep the batch and channel dims here, `self.reduction` is applied to the combined loss in `forward`
+        self.asy_focal_loss = AsymmetricFocalLoss(
+            to_onehot_y=False, gamma=self.gamma, delta=self.delta, reduction=LossReduction.NONE
+        )
+        self.asy_focal_tversky_loss = AsymmetricFocalTverskyLoss(
+            to_onehot_y=False, gamma=self.gamma, delta=self.delta, reduction=LossReduction.NONE
+        )
         self.ignore_index = ignore_index
 
     def forward(self, y_pred: torch.Tensor, y_true: torch.Tensor) -> torch.Tensor:
@@ -282,7 +293,7 @@ class AsymmetricUnifiedFocalLoss(_Loss):
         if self.ignore_index is not None:
             y_pred, y_true = mask_loss_inputs(y_pred, y_true, self.ignore_index, mask=mask)
 
-        asy_focal_loss = self.asy_focal_loss(y_pred, y_true)
+        asy_focal_loss = self.asy_focal_loss(y_pred, y_true).flatten(start_dim=2).mean(dim=-1)  # [N, num_classes]
         asy_focal_tversky_loss = self.asy_focal_tversky_loss(y_pred, y_true)
 
         loss: torch.Tensor = self.weight * asy_focal_loss + (1 - self.weight) * asy_focal_tversky_loss
