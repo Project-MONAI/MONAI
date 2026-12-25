@@ -80,6 +80,8 @@ class FocalLoss(_Loss):
         """
         Args:
             include_background: if False, channel index 0 (background category) is excluded from the loss calculation.
+                When using softmax, the softmax is still taken over all channels, including the background one,
+                and only the loss of the background channel is excluded.
                 If False, `alpha` is invalid when using softmax unless `alpha` is a sequence (explicit class weights).
             to_onehot_y: whether to convert the label `y` into the one-hot format. Defaults to False.
             gamma: value of the exponent gamma in the definition of the Focal loss. Defaults to 2.
@@ -163,9 +165,12 @@ class FocalLoss(_Loss):
                         target = torch.where(target == self.ignore_index, torch.zeros_like(target), target)
                 target = one_hot(target, num_classes=n_pred_ch)
 
+        drop_background = False
         if not self.include_background:
             if n_pred_ch == 1:
                 warnings.warn("single channel prediction, `include_background=False` ignored.", stacklevel=2)
+            elif self.use_softmax:
+                drop_background = True
             else:
                 # if skipping background, removing first channel
                 target = target[:, 1:]
@@ -191,7 +196,13 @@ class FocalLoss(_Loss):
                     warnings.warn(
                         "`include_background=False`, scalar `alpha` ignored when using softmax.", stacklevel=2
                     )
+            if drop_background and alpha_arg is not None:
+                if alpha_arg.ndim > 0:
+                    alpha_arg = torch.cat([alpha_arg.new_ones(1), alpha_arg])
             loss = softmax_focal_loss(input, target, self.gamma, alpha_arg)
+            if drop_background:
+                loss = loss[:, 1:]
+                target = target[:, 1:]
         else:
             loss = sigmoid_focal_loss(input, target, self.gamma, alpha_arg)
 

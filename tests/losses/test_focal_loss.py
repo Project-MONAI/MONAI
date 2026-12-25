@@ -76,6 +76,13 @@ for case in TEST_DEVICES:
         ]
     )
     TEST_CASES.append([{"to_onehot_y": True, "use_softmax": True}, input_data, 0.16276])
+    TEST_CASES.append(
+        [
+            {"to_onehot_y": True, "use_softmax": True, "include_background": False, "alpha": [0.5, 2.0]},
+            input_data,
+            0.15259,
+        ]
+    )
     TEST_CASES.append([{"to_onehot_y": True, "alpha": 0.8, "use_softmax": True}, input_data, 0.08138])
 
 TEST_ALPHA_BROADCASTING = []
