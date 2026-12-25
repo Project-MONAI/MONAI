@@ -293,12 +293,12 @@ def _load_state_dict(model: nn.Module, arch: str, progress: bool):
             + "and se_resnext101_32x4d are supported to load pretrained weights."
         )
 
-    pattern_conv = re.compile(r"^(layer[1-4]\.\d\.(?:conv)\d\.)(\w*)$")
-    pattern_bn = re.compile(r"^(layer[1-4]\.\d\.)(?:bn)(\d\.)(\w*)$")
-    pattern_se = re.compile(r"^(layer[1-4]\.\d\.)(?:se_module.fc1.)(\w*)$")
-    pattern_se2 = re.compile(r"^(layer[1-4]\.\d\.)(?:se_module.fc2.)(\w*)$")
-    pattern_down_conv = re.compile(r"^(layer[1-4]\.\d\.)(?:downsample.0.)(\w*)$")
-    pattern_down_bn = re.compile(r"^(layer[1-4]\.\d\.)(?:downsample.1.)(\w*)$")
+    pattern_conv = re.compile(r"^(layer[1-4]\.\d+\.(?:conv)\d\.)(\w*)$")
+    pattern_bn = re.compile(r"^(layer[1-4]\.\d+\.)(?:bn)(\d\.)(\w*)$")
+    pattern_se = re.compile(r"^(layer[1-4]\.\d+\.)(?:se_module.fc1.)(\w*)$")
+    pattern_se2 = re.compile(r"^(layer[1-4]\.\d+\.)(?:se_module.fc2.)(\w*)$")
+    pattern_down_conv = re.compile(r"^(layer[1-4]\.\d+\.)(?:downsample.0.)(\w*)$")
+    pattern_down_bn = re.compile(r"^(layer[1-4]\.\d+\.)(?:downsample.1.)(\w*)$")
 
     if isinstance(model_url, dict):
         download_url(model_url["url"], filepath=model_url["filename"])
