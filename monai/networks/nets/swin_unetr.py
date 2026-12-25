@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import itertools
+import re
 from collections.abc import Sequence
 
 import numpy as np
@@ -291,10 +292,22 @@ class SwinUNETR(nn.Module):
         and there are no compatible attention weights to copy. PatchMerging
         downsample weights are still loaded for all stages (the downsample layer is
         the same in both code paths).
+
+        Raises:
+            ValueError: If the checkpoint does not contain exactly the stages numbered
+                1 through ``len(depths)``. This check runs before any weights are copied.
         """
         import warnings
 
         wstate = weights["state_dict"]
+        checkpoint_stages = {
+            int(match.group(1)) for key in wstate if (match := re.match(r"^module\.layers(\d+)\.0\.", key))
+        }
+        expected_stages = set(range(1, self.swinViT.num_layers + 1))
+        if checkpoint_stages != expected_stages:
+            raise ValueError(
+                f"Checkpoint stages {sorted(checkpoint_stages)} do not match model stages {sorted(expected_stages)}."
+            )
 
         def _stage_is_hyena(stage_layer: BasicLayer) -> bool:
             first_block = next(iter(stage_layer.blocks.children()))
@@ -1140,6 +1153,9 @@ class SwinTransformer(nn.Module):
         dpr = [x.item() for x in torch.linspace(0, drop_path_rate, sum(depths))]
         self.use_v2 = use_v2
         down_sample_mod = look_up_option(downsample, MERGING_MODE) if isinstance(downsample, str) else downsample
+        # Construct V2 blocks in the original RNG order, but register them after all
+        # transformer stages to preserve parameter positions in optimizer checkpoints.
+        conv_stages = []
         for i_layer in range(self.num_layers):
             layer = BasicLayer(
                 dim=int(embed_dim * 2**i_layer),
@@ -1179,7 +1195,10 @@ class SwinTransformer(nn.Module):
                     norm_name="instance",
                     res_block=True,
                 )
-                self.add_module(f"layers{i_layer + 1}c", nn.ModuleList([layerc]))
+                conv_stages.append(layerc)
+
+        for i, conv_stage in enumerate(conv_stages, start=1):
+            self.add_module(f"layers{i}c", nn.ModuleList([conv_stage]))
 
         self.num_features = int(embed_dim * 2 ** (self.num_layers - 1))
 

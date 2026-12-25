@@ -122,6 +122,32 @@ class TestSWINUNETR(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, f"must be divisible by {divisor}"):
             net._check_input_size((shape[0] + divisor // 2, *shape[1:]))
 
+    def test_v2_parameter_order(self):
+        net = SwinUNETR(in_channels=1, out_channels=2, spatial_dims=2, feature_size=12, use_v2=True)
+        groups = dict.fromkeys(name.split(".")[0] for name, _ in net.swinViT.named_parameters())
+        self.assertEqual(
+            list(groups),
+            ["patch_embed", "layers1", "layers2", "layers3", "layers4", "layers1c", "layers2c", "layers3c", "layers4c"],
+        )
+
+    def test_load_from_stages(self):
+        kwargs = dict(in_channels=1, out_channels=2, spatial_dims=2, feature_size=12, depths=(1, 1))
+        source = SwinUNETR(**kwargs)
+        target = SwinUNETR(**kwargs)
+        state = {
+            "module." + key.replace("mlp.linear", "mlp.fc"): value for key, value in source.swinViT.state_dict().items()
+        }
+        before = {key: value.clone() for key, value in target.swinViT.state_dict().items()}
+        missing = {k: v for k, v in state.items() if not k.startswith("module.layers2.")}
+        extra = {"module.layers3.0.blocks.0.norm1.weight": state["module.layers2.0.blocks.0.norm1.weight"]}
+        for checkpoint in (missing, {**state, **extra}, {**missing, **extra}):
+            with self.assertRaisesRegex(ValueError, "Checkpoint stages"):
+                target.load_from({"state_dict": checkpoint})
+            torch.testing.assert_close(target.swinViT.state_dict(), before, rtol=0, atol=0)
+
+        target.load_from({"state_dict": state})
+        torch.testing.assert_close(target.swinViT.state_dict(), source.swinViT.state_dict(), rtol=0, atol=0)
+
     def test_invalid_stages(self):
         for depths, heads in [((), ()), ((0,), (3,)), ((1, 1), (3,)), ((1,), (5,)), ((1,), (0,))]:
             with self.subTest(depths=depths, heads=heads), self.assertRaises(ValueError):
