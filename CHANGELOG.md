@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/).
 ### Fixed
 * `Quicknat` no longer depends on the unpublished `squeeze_and_excitation` package for `se_block="SSE"` and `"CSSE"`. Checkpoints saved with that package for these two options use different `state_dict` keys and will not load strictly. (#9276)
 * `ChannelSELayer` raises `ValueError` instead of `ZeroDivisionError` when `r=0`.
+* `ZoomBoxd` and `RandZoomBoxd` no longer return an image that is one pixel smaller than the size the boxes were scaled for. (#9432)
 
 ## [1.6.2] - 2026-11-18
 ### Addressed Security Advisories

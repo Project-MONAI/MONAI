@@ -386,6 +386,21 @@ class AffineBoxToWorldCoordinated(AffineBoxToImageCoordinated):
         return d
 
 
+def _zoom_for_rounded_size(zoom: Sequence[float], spatial_size: Sequence[int]) -> list[float]:
+    """
+    Adjust ``zoom`` so that each zoomed spatial size is ``spatial_size * zoom`` rounded to the nearest integer.
+
+    The image zoom takes the floor of ``size * zoom``. In floating point ``size * (new_size / size)`` can be just below
+    ``new_size``, which would give an image one pixel smaller than the boxes assume. The next larger float avoids this.
+    """
+    new_zoom = []
+    for z, size in zip(zoom, spatial_size):
+        new_size = int(round(z * size))
+        new_z = new_size / float(size)
+        new_zoom.append(new_z if size * new_z >= new_size else float(np.nextafter(new_z, np.inf)))
+    return new_zoom
+
+
 class ZoomBoxd(MapTransform, InvertibleTransform):
     """
     Dictionary-based transform that zooms input boxes and images with the given zoom scale.
@@ -448,8 +463,7 @@ class ZoomBoxd(MapTransform, InvertibleTransform):
         # zoom box
         for box_key, box_ref_image_key in zip(self.box_keys, self.box_ref_image_keys):
             src_spatial_size = d[box_ref_image_key].shape[1:]
-            dst_spatial_size = [int(round(z * ss)) for z, ss in zip(self.zoomer.zoom, src_spatial_size)]  # type: ignore
-            self.zoomer.zoom = [ds / float(ss) for ss, ds in zip(src_spatial_size, dst_spatial_size)]
+            self.zoomer.zoom = _zoom_for_rounded_size(self.zoomer.zoom, src_spatial_size)  # type: ignore
             d[box_key] = ZoomBox(zoom=self.zoomer.zoom, keep_size=self.keep_size)(
                 d[box_key], src_spatial_size=src_spatial_size
             )
@@ -578,8 +592,7 @@ class RandZoomBoxd(RandomizableTransform, MapTransform, InvertibleTransform):
         for box_key, box_ref_image_key in zip(self.box_keys, self.box_ref_image_keys):
             if self._do_transform:
                 src_spatial_size = d[box_ref_image_key].shape[1:]
-                dst_spatial_size = [int(round(z * ss)) for z, ss in zip(self.rand_zoom._zoom, src_spatial_size)]
-                self.rand_zoom._zoom = [ds / float(ss) for ss, ds in zip(src_spatial_size, dst_spatial_size)]
+                self.rand_zoom._zoom = _zoom_for_rounded_size(self.rand_zoom._zoom, src_spatial_size)
 
                 d[box_key] = ZoomBox(zoom=self.rand_zoom._zoom, keep_size=self.keep_size)(
                     d[box_key], src_spatial_size=src_spatial_size

@@ -385,6 +385,19 @@ class TestBoxTransform(unittest.TestCase):
             assert_allclose(data_back["boxes"], data["boxes"], type_test=False, device_test=False, atol=1e-3)
             assert_allclose(data_back["image"], data["image"], type_test=False, device_test=False, atol=1e-3)
 
+    # in floating point, size * (round(size * zoom) / size) is just below an integer for all cases but the last one
+    @parameterized.expand([(100, 1.15), (224, 1.09), (300, 1.13), (64, 1.15)])
+    def test_zoom_image_size_matches_boxes(self, size, zoom):
+        # the box covers the whole image, so its far edge is the image size that the boxes were scaled for
+        data = {"image": torch.zeros(1, size, size), "boxes": torch.tensor([[0.0, 0.0, size, size]])}
+        keys = {"image_keys": "image", "box_keys": "boxes", "box_ref_image_keys": "image", "keep_size": False}
+        transforms = [ZoomBoxd(zoom=[zoom, zoom], **keys), RandZoomBoxd(prob=1.0, min_zoom=zoom, max_zoom=zoom, **keys)]
+        for transform in transforms:
+            result = transform(data)
+            expected = round(size * zoom)
+            self.assertEqual(result["image"].shape, (1, expected, expected))
+            assert_allclose(result["boxes"], torch.tensor([[0.0, 0.0, expected, expected]]), atol=1e-3)
+
     def test_crop_shape(self):
         tt = RandCropBoxByPosNegLabeld(
             image_keys=["image"],
