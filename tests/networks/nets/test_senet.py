@@ -62,6 +62,7 @@ TEST_CASE_6 = [SEResNext101, NET_ARGS]
 TEST_CASE_7 = [SENet, {**NET_ARGS, "block": "se_bottleneck", "layers": (3, 8, 36, 3), "groups": 64, "reduction": 16}]
 
 TEST_CASE_PRETRAINED_1 = [SEResNet50, {"spatial_dims": 2, "in_channels": 3, "num_classes": 2, "pretrained": True}]
+TEST_CASE_PRETRAINED_2 = [SEResNet101, {"spatial_dims": 2, "in_channels": 3, "num_classes": 1000, "pretrained": True}]
 
 
 class TestSENET(unittest.TestCase):
@@ -92,6 +93,14 @@ class TestPretrainedSENET(unittest.TestCase):
         with eval_mode(net):
             result = net(input_data)
             self.assertEqual(result.shape, expected_shape)
+
+    @parameterized.expand([TEST_CASE_PRETRAINED_2])
+    @patch.dict(se_mod.SE_NET_MODELS, TESTING_DATA_URLS)
+    def test_pretrained_weights(self, model, input_param):
+        state_1 = test_pretrained_networks(model, input_param, device).state_dict()
+        state_2 = test_pretrained_networks(model, input_param, device).state_dict()
+        for name, value in state_1.items():
+            self.assertTrue(torch.equal(value, state_2[name]), f"{name} is not pretrained")
 
 
 if __name__ == "__main__":
