@@ -340,7 +340,7 @@ class KeepLargestConnectedComponent(Transform):
         else:
             applied_labels = tuple(get_unique_labels(img, is_onehot, discard=0))
         img = convert_to_tensor(img, track_meta=get_track_meta())
-        img_: torch.Tensor = convert_to_tensor(img, track_meta=False)
+        img_: torch.Tensor = convert_to_tensor(img, track_meta=False).clone()
         if self.independent:
             for i in applied_labels:
                 foreground = img_[i] > 0 if is_onehot else img_[0] == i
