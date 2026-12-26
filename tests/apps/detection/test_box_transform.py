@@ -35,7 +35,7 @@ from monai.apps.detection.transforms.dictionary import (
     ZoomBoxd,
 )
 from monai.data.meta_tensor import MetaTensor
-from monai.transforms import CastToTyped, Invertd
+from monai.transforms import CastToTyped, Flipd, Invertd
 from tests.test_utils import TEST_NDARRAYS, assert_allclose
 
 TESTS_3D = []
@@ -405,8 +405,34 @@ class TestBoxTransform(unittest.TestCase):
         for size, expected in ((100, 115), (30, 34), (100, 115)):
             data = {"image": torch.ones(1, size, size), "boxes": torch.tensor([[0.0, 0.0, size, size]])}
             result = transform(data)
-            self.assertEqual(tuple(result["image"].shape[1:]), (expected, expected))
+            self.assertEqual(result["image"].shape, (1, expected, expected))
             assert_allclose(result["boxes"], torch.tensor([[0.0, 0.0, expected, expected]]), atol=1e-3)
+            # the transform must not change, it can be shared by threads
+            self.assertEqual(transform.zoomer.zoom, [1.15, 1.15])
+
+    def test_zoom_images_of_different_sizes(self):
+        keys = {"image_keys": ["i1", "i2"], "box_keys": ["b1", "b2"], "box_ref_image_keys": ["i1", "i2"]}
+        transforms = [
+            ZoomBoxd(zoom=[1.15, 1.15], keep_size=False, **keys),
+            RandZoomBoxd(prob=1.0, min_zoom=1.15, max_zoom=1.15, keep_size=False, **keys),
+        ]
+        data = {"i1": torch.ones(1, 100, 100), "b1": torch.tensor([[0.0, 0.0, 100, 100]])}
+        data.update({"i2": torch.ones(1, 30, 30), "b2": torch.tensor([[0.0, 0.0, 30, 30]])})
+        for transform in transforms:
+            result = transform(data)
+            for image_key, box_key, expected in (("i1", "b1", 115), ("i2", "b2", 34)):
+                self.assertEqual(result[image_key].shape, (1, expected, expected))
+                assert_allclose(result[box_key], torch.tensor([[0.0, 0.0, expected, expected]]), atol=1e-3)
+
+    def test_zoom_inverse_with_later_transform(self):
+        keys = {"image_keys": "image", "box_keys": "boxes", "box_ref_image_keys": "image"}
+        transform = ZoomBoxd(zoom=[1.15, 1.15], keep_size=False, **keys)
+        data = {"image": torch.ones(1, 100, 90), "boxes": torch.tensor([[0.0, 0.0, 100, 90]])}
+        result = Flipd(keys="image", spatial_axis=0)(transform(data))
+        # only the zoom is inverted, although the flip was applied after it
+        result = transform.inverse(result)
+        self.assertEqual(result["image"].shape, (1, 100, 90))
+        self.assertEqual([op["class"] for op in result["image"].applied_operations], ["Flip"])
 
     def test_crop_shape(self):
         tt = RandCropBoxByPosNegLabeld(
