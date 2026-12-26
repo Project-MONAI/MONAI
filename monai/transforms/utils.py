@@ -257,8 +257,8 @@ def rescale_array(
     if mina == maxa:
         if minv is None:
             return arr
-        # `arr * 0` would be NaN for infinite values
-        zeros = torch.zeros_like(arr) if isinstance(arr, torch.Tensor) else np.zeros_like(arr)
+        # `arr * 0` is NaN for infinite values; for tensors it is kept so that the output stays in the autograd graph
+        zeros = torch.nan_to_num(arr * 0) if isinstance(arr, torch.Tensor) else np.zeros_like(arr)
         return zeros + minv
 
     norm = (arr - mina) / (maxa - mina)  # normalize the array first

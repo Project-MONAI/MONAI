@@ -14,6 +14,7 @@ from __future__ import annotations
 import unittest
 
 import numpy as np
+import torch
 from parameterized import parameterized
 
 from monai.transforms import ScaleIntensity
@@ -77,6 +78,15 @@ class TestScaleIntensity(NumpyImageTestCase2D):
         data = p(np.full((2, 4, 5), value, dtype=np.float32))
         result = ScaleIntensity(minv=1.0, maxv=2.0)(data)
         assert_allclose(result, p(np.ones((2, 4, 5), dtype=np.float32)), type_test="tensor")
+
+    @parameterized.expand([[3.0], [np.inf]])
+    def test_constant_input_backward(self, value):
+        """the output is constant, so the gradient is zero, but `backward` should still work."""
+        data = torch.full((2, 4, 5), value, requires_grad=True)
+        result = ScaleIntensity(minv=1.0, maxv=2.0)(data)
+        result.sum().backward()
+        assert_allclose(result.detach(), torch.ones(2, 4, 5), type_test=False)
+        assert_allclose(data.grad, torch.zeros(2, 4, 5), type_test=False)
 
     @parameterized.expand([[p] for p in TEST_NDARRAYS])
     def test_channel_wise_constant_channel(self, p):
