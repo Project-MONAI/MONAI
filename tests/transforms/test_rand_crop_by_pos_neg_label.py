@@ -171,6 +171,32 @@ class TestRandCropByPosNegLabel(unittest.TestCase):
             assert_allclose(res_p, exp)
             assert_allclose(res_c, exp)
 
+    def test_unpickle_legacy_centers_state(self):
+        cropper = RandCropByPosNegLabel(spatial_size=[4, 4, 4], pos=1, neg=1, num_samples=2, allow_smaller=False)
+        cropper.set_random_state(0)
+        rng = np.random.default_rng(0)
+        img = rng.random((1, 8, 8, 8), dtype=np.float32)
+        label = (rng.random((1, 8, 8, 8)) > 0.5).astype(np.float32)
+
+        cropper.randomize(label=label, image=img)
+        expected_centers = cropper.centers
+        expected = cropper(img, randomize=False)
+
+        # simulate legacy serialized state storing centers under "centers" without "_centers_state"
+        legacy_dict = dict(cropper.__getstate__())
+        legacy_dict.pop("_centers_state", None)
+        legacy_dict["centers"] = expected_centers
+
+        for legacy_state in (legacy_dict, (legacy_dict, {})):
+            restored = RandCropByPosNegLabel.__new__(RandCropByPosNegLabel)
+            restored.__setstate__(legacy_state)
+            self.assertNotIn("centers", restored.__dict__)
+            self.assertEqual(restored.centers, expected_centers)
+            restored_patches = restored(img, randomize=False)
+            self.assertEqual(len(restored_patches), len(expected))
+            for exp, res in zip(expected, restored_patches):
+                assert_allclose(res, exp)
+
     def test_thread_local_centers(self):
         cropper = RandCropByPosNegLabel(spatial_size=[8, 8, 8], pos=1, neg=1, num_samples=2, allow_smaller=False)
         cropper.set_random_state(0)
@@ -180,27 +206,49 @@ class TestRandCropByPosNegLabel(unittest.TestCase):
         large_img = rng.random((1, 40, 40, 40), dtype=np.float32)
         large_lbl = (rng.random((1, 40, 40, 40)) > 0.5).astype(np.float32)
 
-        barrier = threading.Barrier(2)
+        small_randomized = threading.Event()
+        large_randomized = threading.Event()
+        recorded_centers: dict[str, tuple | None] = {}
+        observed_centers: dict[str, tuple | None] = {}
         results: dict[str, list] = {}
         errors: list[Exception] = []
 
-        def worker(name: str, img: np.ndarray, lbl: np.ndarray) -> None:
+        def small_worker() -> None:
             try:
-                cropper.randomize(label=lbl, image=img)
-                # wait until both threads have randomized on the same cropper instance
-                barrier.wait(timeout=5)
-                results[name] = cropper(img, randomize=False)
+                cropper.randomize(label=small_lbl, image=small_img)
+                recorded_centers["small"] = cropper.centers
+                small_randomized.set()
+                if not large_randomized.wait(timeout=5):
+                    raise TimeoutError("Timed out waiting for large worker to randomize.")
+                observed_centers["small"] = cropper.centers
+                results["small"] = cropper(small_img, randomize=False)
             except Exception as exc:
                 errors.append(exc)
 
-        t1 = threading.Thread(target=worker, args=("small", small_img, small_lbl))
-        t2 = threading.Thread(target=worker, args=("large", large_img, large_lbl))
+        def large_worker() -> None:
+            try:
+                if not small_randomized.wait(timeout=5):
+                    raise TimeoutError("Timed out waiting for small worker to randomize.")
+                cropper.randomize(label=large_lbl, image=large_img)
+                recorded_centers["large"] = cropper.centers
+                large_randomized.set()
+                observed_centers["large"] = cropper.centers
+                results["large"] = cropper(large_img, randomize=False)
+            except Exception as exc:
+                errors.append(exc)
+
+        t1 = threading.Thread(target=small_worker)
+        t2 = threading.Thread(target=large_worker)
         t1.start()
         t2.start()
-        t1.join()
-        t2.join()
+        t1.join(timeout=10)
+        t2.join(timeout=10)
 
+        self.assertFalse(t1.is_alive())
+        self.assertFalse(t2.is_alive())
         self.assertEqual(errors, [])
+        self.assertEqual(observed_centers["small"], recorded_centers["small"])
+        self.assertEqual(observed_centers["large"], recorded_centers["large"])
         for name in ("small", "large"):
             self.assertEqual(len(results[name]), 2)
             for patch in results[name]:

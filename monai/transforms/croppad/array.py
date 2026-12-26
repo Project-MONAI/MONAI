@@ -1170,12 +1170,16 @@ class RandCropByPosNegLabel(Randomizable, TraceableTransform, LazyTransform, Mul
     def __setstate__(self, state):
         if isinstance(state, tuple):
             _dict, _slots = state
-            centers = _dict.pop("_centers_state", None)
+            _dict = dict(_dict)
+            legacy_centers = _dict.pop("centers", None)
+            centers = _dict.pop("_centers_state", legacy_centers)
             self.__dict__.update(_dict)
             for k, v in _slots.items():
                 setattr(self, k, v)
         else:
-            centers = state.pop("_centers_state", None)
+            state = dict(state)
+            legacy_centers = state.pop("centers", None)
+            centers = state.pop("_centers_state", legacy_centers)
             self.__dict__.update(state)
         self._centers_local = threading.local()
         self.centers = centers

@@ -208,10 +208,13 @@ class TestRandCropByPosNegLabeld(unittest.TestCase):
             collate_fn=list_data_collate,
         )
         for _ in range(3):
+            num_batches = 0
             for batch in loader:
+                num_batches += 1
                 self.assertTupleEqual(tuple(batch["image"].shape), (16, 1, 16, 16, 16))
                 self.assertTupleEqual(tuple(batch["label"].shape), (16, 1, 16, 16, 16))
                 self.assertTrue(torch.equal(batch["image"] - 1.0, batch["label"]))
+            self.assertEqual(num_batches, 4)
 
 
 if __name__ == "__main__":
