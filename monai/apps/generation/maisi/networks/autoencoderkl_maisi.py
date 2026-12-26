@@ -208,13 +208,12 @@ class MaisiConvolution(nn.Module):
 
     def _split_tensor(self, x: torch.Tensor, num_splits: int, split_size: int, padding: int) -> list[torch.Tensor]:
         overlaps = [0] + [padding] * (num_splits - 1)
-        last_padding = x.size(self.dim_split + 2) % split_size
 
         slices = [slice(None)] * 5
         splits: list[torch.Tensor] = []
         for i in range(num_splits):
             slices[self.dim_split + 2] = slice(
-                i * split_size - overlaps[i], (i + 1) * split_size + (padding if i != num_splits - 1 else last_padding)
+                i * split_size - overlaps[i], (i + 1) * split_size + padding if i != num_splits - 1 else None
             )
             splits.append(x[tuple(slices)])
 
@@ -227,7 +226,9 @@ class MaisiConvolution(nn.Module):
     def _concatenate_tensors(self, outputs: list[torch.Tensor], split_size: int, padding: int) -> torch.Tensor:
         slices = [slice(None)] * 5
         for i in range(len(outputs)):
-            slices[self.dim_split + 2] = slice(None, split_size) if i == 0 else slice(padding, padding + split_size)
+            start = 0 if i == 0 else padding
+            # the last split keeps its whole output, which can be longer than `split_size` for transposed convolutions
+            slices[self.dim_split + 2] = slice(start, start + split_size if i != len(outputs) - 1 else None)
             outputs[i] = outputs[i][tuple(slices)]
 
         if self.print_info:
@@ -264,12 +265,10 @@ class MaisiConvolution(nn.Module):
 
         # the overlap must cover the context the kernel needs on either side of a split, and be a multiple of the stride
         conv, dim = self.conv.conv, self.dim_split
-        conv_padding = conv.padding[dim]
+        stride, conv_padding = conv.stride[dim], conv.padding[dim]
         padding = max(3, conv_padding, conv.dilation[dim] * (conv.kernel_size[dim] - 1) - conv_padding)
-        # pyrefly: ignore [unsupported-operation]
-        if padding % self.stride > 0:
-            # pyrefly: ignore [unsupported-operation]
-            padding = (padding // self.stride + 1) * self.stride
+        if padding % stride > 0:
+            padding = (padding // stride + 1) * stride
 
         # reduce the number of splits if the input cannot be split as requested, e.g. if it is too small
         l = x.size(self.dim_split + 2)
@@ -299,15 +298,10 @@ class MaisiConvolution(nn.Module):
                 logger.info(f"Output {j + 1}/{len(outputs)} size before: {outputs[j].size()}")
 
         # update size of splits and padding length for output
-        split_size_out = split_size
-        padding_s = padding
-        non_dim_split = self.dim_split + 1 if self.dim_split < 2 else 0
-        if outputs[0].size(non_dim_split + 2) // splits[0].size(non_dim_split + 2) == 2:
-            split_size_out *= 2
-            padding_s *= 2
-        elif splits[0].size(non_dim_split + 2) // outputs[0].size(non_dim_split + 2) == 2:
-            split_size_out //= 2
-            padding_s //= 2
+        if conv.transposed:
+            split_size_out, padding_s = split_size * stride, padding * stride
+        else:
+            split_size_out, padding_s = split_size // stride, padding // stride
 
         # concatenate list of tensors
         x = self._concatenate_tensors(outputs, split_size_out, padding_s)

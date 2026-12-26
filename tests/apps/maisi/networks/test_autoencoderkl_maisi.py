@@ -160,8 +160,20 @@ class TestAutoencoderKlMaisi(unittest.TestCase):
                         conv.num_splits = num_splits
                         torch.testing.assert_close(net(x), expected, rtol=1e-4, atol=1e-5)
 
-    @parameterized.expand([[5, 1], [9, 1], [3, 4]])
-    def test_split_matches_no_split_large_kernel(self, kernel_size, dilation):
+    @parameterized.expand(
+        [
+            [{"kernel_size": 5}, 64],
+            [{"kernel_size": 9}, 64],
+            [{"kernel_size": 3, "dilation": 4}, 64],
+            [{"kernel_size": 5, "padding": 0}, 24],
+            [{"kernel_size": 9, "strides": 3, "padding": 4}, 48],
+            [{"kernel_size": 3, "strides": 4}, 64],
+            [{"kernel_size": 3, "strides": (2, 1, 1)}, 64],
+            [{"kernel_size": 3, "strides": 3, "is_transposed": True}, 64],
+            [{"kernel_size": 4, "strides": 2, "is_transposed": True, "padding": 0}, 64],
+        ]
+    )
+    def test_split_matches_no_split_conv_params(self, conv_param, size):
         torch.manual_seed(0)
         conv = MaisiConvolution(
             spatial_dims=3,
@@ -170,14 +182,13 @@ class TestAutoencoderKlMaisi(unittest.TestCase):
             num_splits=1,
             dim_split=0,
             print_info=False,
-            kernel_size=kernel_size,
-            dilation=dilation,
             conv_only=True,
+            **conv_param,
         ).to(device)
-        x = torch.rand(1, 1, 64, 4, 4).to(device)
+        x = torch.rand(1, 1, size, 16, 16).to(device)
         with eval_mode(conv):
             expected = conv(x)
-            for num_splits in (2, 16):
+            for num_splits in (2, 5, 16):
                 with self.subTest(num_splits=num_splits):
                     conv.num_splits = num_splits
                     torch.testing.assert_close(conv(x), expected, rtol=1e-4, atol=1e-5)
