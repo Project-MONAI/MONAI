@@ -15,10 +15,12 @@ import unittest
 from copy import deepcopy
 
 import numpy as np
+import torch
 from parameterized import parameterized
 
+from monai.data import Dataset, ThreadDataLoader, list_data_collate
 from monai.data.meta_tensor import MetaTensor
-from monai.transforms import RandCropByPosNegLabeld
+from monai.transforms import Compose, EnsureChannelFirstd, RandCropByPosNegLabeld, ToTensord
 from monai.transforms.lazy.functional import apply_pending
 from tests.test_utils import TEST_NDARRAYS_ALL, assert_allclose
 
@@ -166,6 +168,50 @@ class TestRandCropByPosNegLabeld(unittest.TestCase):
                 # compare
                 assert_allclose(result_image, expected[i]["image"], rtol=1e-5)
                 assert_allclose(result_extra, expected[i]["extra"], rtol=1e-5)
+
+    def test_thread_dataloader_workers(self):
+        rng = np.random.default_rng(0)
+        shapes = [(20, 20, 20), (32, 32, 32), (48, 48, 48), (64, 64, 64)]
+        data = []
+        for i in range(16):
+            shape = shapes[i % len(shapes)]
+            label = (rng.random(shape) > 0.5).astype(np.float32)
+            # offset image by +1 so image > image_threshold (0) everywhere (both fg and bg exist)
+            # while still letting us verify exact image-label spatial alignment
+            data.append({"image": label + 1.0, "label": label})
+
+        transform = Compose(
+            [
+                EnsureChannelFirstd(keys=["image", "label"], channel_dim="no_channel"),
+                RandCropByPosNegLabeld(
+                    keys=["image", "label"],
+                    image_key="image",
+                    label_key="label",
+                    spatial_size=(16, 16, 16),
+                    pos=1,
+                    neg=1,
+                    num_samples=4,
+                    allow_smaller=False,
+                ),
+                ToTensord(keys=["image", "label"]),
+            ]
+        )
+        transform.set_random_state(0)
+        dataset = Dataset(data=data, transform=transform)
+        loader = ThreadDataLoader(
+            dataset,
+            batch_size=4,
+            num_workers=8,
+            shuffle=True,
+            generator=torch.Generator().manual_seed(0),
+            use_thread_workers=True,
+            collate_fn=list_data_collate,
+        )
+        for _ in range(3):
+            for batch in loader:
+                self.assertTupleEqual(tuple(batch["image"].shape), (16, 1, 16, 16, 16))
+                self.assertTupleEqual(tuple(batch["label"].shape), (16, 1, 16, 16, 16))
+                self.assertTrue(torch.equal(batch["image"] - 1.0, batch["label"]))
 
 
 if __name__ == "__main__":
