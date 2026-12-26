@@ -18,7 +18,7 @@ Class names are ended with 'd' to denote dictionary-based transforms.
 from __future__ import annotations
 
 from collections.abc import Hashable, Mapping, Sequence
-from copy import deepcopy
+from copy import copy, deepcopy
 from typing import Any
 
 import numpy as np
@@ -386,6 +386,33 @@ class AffineBoxToWorldCoordinated(AffineBoxToImageCoordinated):
         return d
 
 
+def _zoom_for_rounded_size(zoom: Sequence[float] | float, spatial_size: Sequence[int]) -> list[float]:
+    """
+    Adjust ``zoom`` so that each zoomed spatial size is ``spatial_size * zoom`` rounded to the nearest integer.
+
+    The image zoom takes the floor of ``size * zoom``. In floating point ``size * (new_size / size)`` can be just below
+    ``new_size``, which would give an image one pixel smaller than the boxes assume. The next larger float avoids this.
+
+    Args:
+        zoom: The zoom factor along the spatial axes.
+            If a float, zoom is the same for each spatial axis.
+            If a sequence, zoom should contain one value for each spatial axis.
+        spatial_size: The spatial size of the image before zooming.
+
+    Returns:
+        The adjusted zoom factor for each spatial axis.
+    """
+    zoom = ensure_tuple(zoom)
+    if len(zoom) == 1:  # same factor for all spatial dims
+        zoom = ensure_tuple_rep(zoom[0], len(spatial_size))
+    new_zoom = []
+    for z, size in zip(zoom, spatial_size):
+        new_size = int(round(float(z * size)))
+        new_z = new_size / float(size)
+        new_zoom.append(new_z if size * new_z >= new_size else float(np.nextafter(new_z, np.inf)))
+    return new_zoom
+
+
 class ZoomBoxd(MapTransform, InvertibleTransform):
     """
     Dictionary-based transform that zooms input boxes and images with the given zoom scale.
@@ -448,22 +475,22 @@ class ZoomBoxd(MapTransform, InvertibleTransform):
         # zoom box
         for box_key, box_ref_image_key in zip(self.box_keys, self.box_ref_image_keys):
             src_spatial_size = d[box_ref_image_key].shape[1:]
-            dst_spatial_size = [int(round(z * ss)) for z, ss in zip(self.zoomer.zoom, src_spatial_size)]  # type: ignore
-            self.zoomer.zoom = [ds / float(ss) for ss, ds in zip(src_spatial_size, dst_spatial_size)]
-            d[box_key] = ZoomBox(zoom=self.zoomer.zoom, keep_size=self.keep_size)(
-                d[box_key], src_spatial_size=src_spatial_size
-            )
+            zoom = _zoom_for_rounded_size(self.zoomer.zoom, src_spatial_size)  # type: ignore
+            d[box_key] = ZoomBox(zoom=zoom, keep_size=self.keep_size)(d[box_key], src_spatial_size=src_spatial_size)
             self.push_transform(
-                d,
-                box_key,
-                extra_info={"zoom": self.zoomer.zoom, "src_spatial_size": src_spatial_size, "type": "box_key"},
+                d, box_key, extra_info={"zoom": zoom, "src_spatial_size": src_spatial_size, "type": "box_key"}
             )
 
         # zoom image
         for key, mode, padding_mode, align_corners in zip(
             self.image_keys, self.mode, self.padding_mode, self.align_corners
         ):
-            d[key] = self.zoomer(d[key], mode=mode, padding_mode=padding_mode, align_corners=align_corners)
+            # use a copy, because threads (e.g. of `CacheDataset`) can share this transform
+            zoomer = copy(self.zoomer)
+            # the inverse is done by `self.zoomer` and finds the operation by its id
+            zoomer.get_transform_info = self.zoomer.get_transform_info  # type: ignore
+            zoomer.zoom = _zoom_for_rounded_size(self.zoomer.zoom, d[key].shape[1:])  # type: ignore
+            d[key] = zoomer(d[key], mode=mode, padding_mode=padding_mode, align_corners=align_corners)
 
         return d
 
@@ -573,21 +600,16 @@ class RandZoomBoxd(RandomizableTransform, MapTransform, InvertibleTransform):
 
         # all the keys share the same random zoom factor
         self.rand_zoom.randomize(d[first_key])
+        rand_zoom_factor = self.rand_zoom._zoom
 
         # zoom box
         for box_key, box_ref_image_key in zip(self.box_keys, self.box_ref_image_keys):
             if self._do_transform:
                 src_spatial_size = d[box_ref_image_key].shape[1:]
-                dst_spatial_size = [int(round(z * ss)) for z, ss in zip(self.rand_zoom._zoom, src_spatial_size)]
-                self.rand_zoom._zoom = [ds / float(ss) for ss, ds in zip(src_spatial_size, dst_spatial_size)]
-
-                d[box_key] = ZoomBox(zoom=self.rand_zoom._zoom, keep_size=self.keep_size)(
-                    d[box_key], src_spatial_size=src_spatial_size
-                )
+                zoom = _zoom_for_rounded_size(rand_zoom_factor, src_spatial_size)
+                d[box_key] = ZoomBox(zoom=zoom, keep_size=self.keep_size)(d[box_key], src_spatial_size=src_spatial_size)
                 self.push_transform(
-                    d,
-                    box_key,
-                    extra_info={"zoom": self.rand_zoom._zoom, "src_spatial_size": src_spatial_size, "type": "box_key"},
+                    d, box_key, extra_info={"zoom": zoom, "src_spatial_size": src_spatial_size, "type": "box_key"}
                 )
 
         # zoom image, copied from monai.transforms.spatial.dictionary.RandZoomd
@@ -595,6 +617,7 @@ class RandZoomBoxd(RandomizableTransform, MapTransform, InvertibleTransform):
             self.image_keys, self.mode, self.padding_mode, self.align_corners
         ):
             if self._do_transform:
+                self.rand_zoom._zoom = _zoom_for_rounded_size(rand_zoom_factor, d[key].shape[1:])
                 d[key] = self.rand_zoom(
                     d[key], mode=mode, padding_mode=padding_mode, align_corners=align_corners, randomize=False
                 )
