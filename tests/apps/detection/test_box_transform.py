@@ -424,6 +424,18 @@ class TestBoxTransform(unittest.TestCase):
                 self.assertEqual(result[image_key].shape, (1, expected, expected))
                 assert_allclose(result[box_key], torch.tensor([[0.0, 0.0, expected, expected]]), atol=1e-3)
 
+    @parameterized.expand([(1.15,), (torch.tensor([1.15, 1.15]),)])
+    def test_zoom_factor_types(self, zoom):
+        data = {"image": torch.ones(1, 100, 30), "boxes": torch.tensor([[0.0, 0.0, 100, 30]])}
+        for box_keys in ([], ["boxes"]):  # without boxes, only the image is zoomed
+            transform = ZoomBoxd(
+                image_keys="image", box_keys=box_keys, box_ref_image_keys="image", zoom=zoom, keep_size=False
+            )
+            result = transform(data)
+            self.assertEqual(result["image"].shape, (1, 115, 34))
+            if box_keys:
+                assert_allclose(result["boxes"], torch.tensor([[0.0, 0.0, 115, 34]]), atol=1e-3)
+
     def test_zoom_inverse_with_later_transform(self):
         keys = {"image_keys": "image", "box_keys": "boxes", "box_ref_image_keys": "image"}
         transform = ZoomBoxd(zoom=[1.15, 1.15], keep_size=False, **keys)

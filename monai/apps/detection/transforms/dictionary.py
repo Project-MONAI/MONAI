@@ -386,16 +386,19 @@ class AffineBoxToWorldCoordinated(AffineBoxToImageCoordinated):
         return d
 
 
-def _zoom_for_rounded_size(zoom: Sequence[float], spatial_size: Sequence[int]) -> list[float]:
+def _zoom_for_rounded_size(zoom: Sequence[float] | float, spatial_size: Sequence[int]) -> list[float]:
     """
     Adjust ``zoom`` so that each zoomed spatial size is ``spatial_size * zoom`` rounded to the nearest integer.
 
     The image zoom takes the floor of ``size * zoom``. In floating point ``size * (new_size / size)`` can be just below
     ``new_size``, which would give an image one pixel smaller than the boxes assume. The next larger float avoids this.
     """
+    zoom = ensure_tuple(zoom)
+    if len(zoom) == 1:  # same factor for all spatial dims
+        zoom = ensure_tuple_rep(zoom[0], len(spatial_size))
     new_zoom = []
     for z, size in zip(zoom, spatial_size):
-        new_size = int(round(z * size))
+        new_size = int(round(float(z * size)))
         new_z = new_size / float(size)
         new_zoom.append(new_z if size * new_z >= new_size else float(np.nextafter(new_z, np.inf)))
     return new_zoom
