@@ -255,7 +255,11 @@ def rescale_array(
     maxa = arr.max()
 
     if mina == maxa:
-        return arr * 0 + minv if minv is not None else arr
+        if minv is None:
+            return arr
+        # `arr * 0` would be NaN for infinite values
+        zeros = torch.zeros_like(arr) if isinstance(arr, torch.Tensor) else np.zeros_like(arr)
+        return zeros + minv
 
     norm = (arr - mina) / (maxa - mina)  # normalize the array first
     if (minv is None) or (maxv is None):

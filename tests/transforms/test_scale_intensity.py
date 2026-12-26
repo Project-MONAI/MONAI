@@ -71,7 +71,7 @@ class TestScaleIntensity(NumpyImageTestCase2D):
                 expected = p((norm * (2.0 - 1.0)) + 1.0)
                 assert_allclose(result[i], expected, type_test="tensor", rtol=1e-7, atol=0)
 
-    @parameterized.expand([[p, v] for p in TEST_NDARRAYS for v in (0.0, 3.0, -2.0)])
+    @parameterized.expand([[p, v] for p in TEST_NDARRAYS for v in (0.0, 3.0, -2.0, np.inf, -np.inf)])
     def test_constant_input(self, p, value):
         """a constant image should be mapped to `minv`, whatever its value."""
         data = p(np.full((2, 4, 5), value, dtype=np.float32))
