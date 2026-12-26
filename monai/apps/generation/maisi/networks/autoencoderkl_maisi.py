@@ -123,7 +123,7 @@ class MaisiConvolution(nn.Module):
         spatial_dims: Number of spatial dimensions (1D, 2D, 3D).
         in_channels: Number of input channels.
         out_channels: Number of output channels.
-        num_splits: Maximum number of splits for the input tensor. Fewer splits are used if the input is too small, or
+        num_splits: Maximum number of splits for the input tensor. Fewer splits may be used if the input is too small, or
             its size does not divide evenly, along `dim_split`.
         dim_split: Dimension of splitting for the input tensor.
         print_info: Whether to print information.
@@ -185,26 +185,18 @@ class MaisiConvolution(nn.Module):
 
     def _get_valid_num_splits(self, size: int, padding: int) -> int:
         """
-        Get the largest number of splits, up to `self.num_splits`, that gives the same output as no splitting.
+        Get the number of splits, up to `self.num_splits`, that gives the smallest splits with the same output as no
+        splitting. The last split also takes the trailing voxels if `size` does not divide evenly.
 
         Args:
             size: size of the input tensor along the split dimension.
             padding: overlap between neighboring splits.
         """
         conv = self.conv.conv
-        # `step` is what the split size must be a multiple of for the splits to stay aligned with the stride, and
-        # `max_remainder` the number of trailing voxels that can be left over without contributing extra output voxels
-        step, max_remainder = 1, 0
-        if not conv.transposed:
-            dim = self.dim_split
-            step = conv.stride[dim]
-            max_remainder = conv.dilation[dim] * (conv.kernel_size[dim] - 1) - 2 * conv.padding[dim]
-
-        for num_splits in range(min(self.num_splits, size // padding), 1, -1):
-            split_size = size // num_splits
-            if split_size % step == 0 and size % num_splits <= max_remainder:
-                return num_splits
-        return 1
+        # the splits must stay aligned with the stride, which only moves over the input if not transposed
+        step = 1 if conv.transposed else conv.stride[self.dim_split]
+        candidates = [n for n in range(min(self.num_splits, size // padding), 1, -1) if size // n % step == 0]
+        return min(candidates, key=lambda n: size // n + max(padding, size % n), default=1)
 
     def _split_tensor(self, x: torch.Tensor, num_splits: int, split_size: int, padding: int) -> list[torch.Tensor]:
         overlaps = [0] + [padding] * (num_splits - 1)
@@ -266,7 +258,11 @@ class MaisiConvolution(nn.Module):
         # the overlap must cover the context the kernel needs on either side of a split, and be a multiple of the stride
         conv, dim = self.conv.conv, self.dim_split
         stride, conv_padding = conv.stride[dim], conv.padding[dim]
-        padding = max(3, conv_padding, conv.dilation[dim] * (conv.kernel_size[dim] - 1) - conv_padding)
+        kernel_extent = conv.dilation[dim] * (conv.kernel_size[dim] - 1)
+        padding = max(3, conv_padding, kernel_extent - conv_padding)
+        if conv.transposed:
+            # the padding of a transposed convolution crops the output of each split
+            padding = max(padding, 2 * conv_padding - kernel_extent)
         if padding % stride > 0:
             padding = (padding // stride + 1) * stride
 
@@ -291,8 +287,8 @@ class MaisiConvolution(nn.Module):
         del x
         _empty_cuda_cache(self.save_mem)
 
-        # convolution
-        outputs = [self.conv(split) for split in splits]
+        # only split the convolution, since normalization has to see the whole output
+        outputs = [conv(split) for split in splits]
         if self.print_info:
             for j in range(len(outputs)):
                 logger.info(f"Output {j + 1}/{len(outputs)} size before: {outputs[j].size()}")
@@ -308,6 +304,9 @@ class MaisiConvolution(nn.Module):
 
         del outputs
         _empty_cuda_cache(self.save_mem)
+
+        if hasattr(self.conv, "adn"):
+            x = self.conv.adn(x)
 
         return x
 
@@ -937,8 +936,8 @@ class AutoencoderKlMaisi(AutoencoderKL):
         use_checkpointing: If True, use activation checkpointing.
         use_convtranspose: If True, use ConvTranspose to upsample feature maps in decoder.
         num_splits: Maximum number of splits for the input tensor of each convolution, default to 16. More splits reduce
-            peak GPU memory usage. Fewer splits are used in layers where the feature map is too small, or its size does
-            not divide evenly, along `dim_split`. Set to 1 to disable splitting.
+            peak GPU memory usage. Fewer splits may be used in layers where the feature map is too small, or its size
+            does not divide evenly, along `dim_split`. Set to 1 to disable splitting.
         dim_split: Dimension of splitting for the input tensor.
         norm_float16: If True, convert output of MaisiGroupNorm3D to float16 format, default to `False`.
         print_info: Whether to print information, default to `False`.

@@ -171,6 +171,9 @@ class TestAutoencoderKlMaisi(unittest.TestCase):
             [{"kernel_size": 3, "strides": (2, 1, 1)}, 64],
             [{"kernel_size": 3, "strides": 3, "is_transposed": True}, 64],
             [{"kernel_size": 4, "strides": 2, "is_transposed": True, "padding": 0}, 64],
+            [{"kernel_size": 1, "is_transposed": True, "padding": 2}, 24],
+            [{"kernel_size": 3}, 67],
+            [{"kernel_size": 3, "conv_only": False}, 64],
         ]
     )
     def test_split_matches_no_split_conv_params(self, conv_param, size):
@@ -182,8 +185,7 @@ class TestAutoencoderKlMaisi(unittest.TestCase):
             num_splits=1,
             dim_split=0,
             print_info=False,
-            conv_only=True,
-            **conv_param,
+            **{"conv_only": True, **conv_param},
         ).to(device)
         x = torch.rand(1, 1, size, 16, 16).to(device)
         with eval_mode(conv):
@@ -211,7 +213,7 @@ class TestAutoencoderKlMaisi(unittest.TestCase):
         conv = MaisiConvolution(
             spatial_dims=3, in_channels=1, out_channels=1, num_splits=16, dim_split=0, print_info=False, padding=1
         )
-        for size, expected in ((64, 16), (48, 16), (32, 8), (100, 10), (4, 1)):
+        for size, expected in ((64, 16), (48, 16), (32, 10), (100, 16), (67, 16), (63, 15), (4, 1)):
             self.assertEqual(conv._get_valid_num_splits(size, padding=3), expected)
 
         # an odd split size is valid for a transposed convolution
