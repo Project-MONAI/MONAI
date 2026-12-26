@@ -16,7 +16,11 @@ import unittest
 import torch
 from parameterized import parameterized
 
-from monai.apps.generation.maisi.networks.autoencoderkl_maisi import AutoencoderKlMaisi
+from monai.apps.generation.maisi.networks.autoencoderkl_maisi import (
+    AutoencoderKlMaisi,
+    MaisiConvolution,
+    MaisiDownsample,
+)
 from monai.networks import eval_mode
 from monai.utils import optional_import
 
@@ -74,6 +78,20 @@ if has_einops:
 else:
     CASES = CASES_NO_ATTENTION
 
+# default `num_splits` with inputs which are too small, or do not divide evenly, at some or all levels
+CASES_DEFAULT_NUM_SPLITS = [
+    [(32, 16, 16), 0, False],
+    [(32, 16, 16), 0, True],
+    [(64, 8, 8), 0, False],
+    [(8, 64, 8), 1, True],
+    [(100, 8, 8), 0, False],
+]
+
+# layer type, split dimension
+CASES_SPLIT_LAYERS = [
+    [layer, dim_split] for layer in ("conv", "conv_transposed", "downsample") for dim_split in (0, 1, 2)
+]
+
 
 class TestAutoencoderKlMaisi(unittest.TestCase):
     @parameterized.expand(CASES)
@@ -97,6 +115,71 @@ class TestAutoencoderKlMaisi(unittest.TestCase):
             self.assertEqual(result[0].shape, expected_shape)
             self.assertEqual(result[1].shape, expected_latent_shape)
             self.assertEqual(result[2].shape, expected_latent_shape)
+
+    @parameterized.expand(CASES_DEFAULT_NUM_SPLITS)
+    def test_default_num_splits(self, spatial_size, dim_split, use_convtranspose):
+        input_param = {k: v for k, v in CASES_NO_ATTENTION[0][0].items() if k != "num_splits"}
+        input_param.update({"dim_split": dim_split, "use_convtranspose": use_convtranspose})
+        torch.manual_seed(0)
+        net = AutoencoderKlMaisi(**input_param).to(device)
+        net_no_split = AutoencoderKlMaisi(**input_param, num_splits=1).to(device)
+        net_no_split.load_state_dict(net.state_dict())
+        x = torch.rand(1, 1, *spatial_size).to(device)
+        with eval_mode(net, net_no_split):
+            result = net.reconstruct(x)
+            self.assertEqual(result.shape, x.shape)
+            torch.testing.assert_close(result, net_no_split.reconstruct(x), rtol=1e-3, atol=1e-4)
+
+    @parameterized.expand(CASES_SPLIT_LAYERS)
+    def test_split_matches_no_split(self, layer, dim_split):
+        kwargs = {"spatial_dims": 3, "in_channels": 1, "dim_split": dim_split, "print_info": False}
+        torch.manual_seed(0)
+        if layer == "downsample":
+            net = MaisiDownsample(num_splits=1, **kwargs).to(device)
+            conv = net.conv
+        else:
+            transposed = layer == "conv_transposed"
+            net = conv = MaisiConvolution(
+                out_channels=1,
+                num_splits=1,
+                strides=2 if transposed else 1,
+                padding=1,
+                conv_only=True,
+                is_transposed=transposed,
+                **kwargs,
+            ).to(device)
+        with eval_mode(net):
+            for size in (2, 7, 16, 31, 32, 50, 64, 65):
+                shape = [1, 1, 4, 4, 4]
+                shape[dim_split + 2] = size
+                x = torch.rand(shape).to(device)
+                conv.num_splits = 1
+                expected = net(x)
+                for num_splits in (2, 4, 16):
+                    with self.subTest(size=size, num_splits=num_splits):
+                        conv.num_splits = num_splits
+                        torch.testing.assert_close(net(x), expected, rtol=1e-4, atol=1e-5)
+
+    def test_num_splits_kept_when_valid(self):
+        conv = MaisiConvolution(
+            spatial_dims=3, in_channels=1, out_channels=1, num_splits=16, dim_split=0, print_info=False, padding=1
+        )
+        for size, expected in ((64, 16), (48, 16), (32, 8), (100, 10), (4, 1)):
+            self.assertEqual(conv._get_valid_num_splits(size, padding=3), expected)
+
+        # an odd split size is valid for a transposed convolution
+        conv = MaisiConvolution(
+            spatial_dims=3,
+            in_channels=1,
+            out_channels=1,
+            num_splits=8,
+            dim_split=0,
+            print_info=False,
+            strides=2,
+            padding=1,
+            is_transposed=True,
+        )
+        self.assertEqual(conv._get_valid_num_splits(40, padding=4), 8)
 
     def test_model_channels_not_multiple_of_norm_num_group(self):
         with self.assertRaises(ValueError):
