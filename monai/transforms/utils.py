@@ -1841,7 +1841,7 @@ def map_spatial_axes(
         if channel_first:
             spatial_axes_.append(a % img_ndim if a < 0 else a + 1)
         else:
-            spatial_axes_.append((a - 1) % (img_ndim - 1) if a < 0 else a)
+            spatial_axes_.append(a - 1 if a < 0 else a)
     return spatial_axes_
 
 
