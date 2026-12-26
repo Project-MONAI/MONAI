@@ -256,8 +256,16 @@ class MaisiConvolution(nn.Module):
         return x
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # update padding length if necessary
-        padding = 3
+        if self.num_splits <= 1:
+            if self.print_info:
+                logger.info(f"Number of splits: {self.num_splits}")
+            x = self.conv(x)
+            return x
+
+        # the overlap must cover the context the kernel needs on either side of a split, and be a multiple of the stride
+        conv, dim = self.conv.conv, self.dim_split
+        conv_padding = conv.padding[dim]
+        padding = max(3, conv_padding, conv.dilation[dim] * (conv.kernel_size[dim] - 1) - conv_padding)
         # pyrefly: ignore [unsupported-operation]
         if padding % self.stride > 0:
             # pyrefly: ignore [unsupported-operation]
