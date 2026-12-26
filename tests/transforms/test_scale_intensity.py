@@ -14,6 +14,7 @@ from __future__ import annotations
 import unittest
 
 import numpy as np
+import torch
 from parameterized import parameterized
 
 from monai.transforms import ScaleIntensity
@@ -70,6 +71,30 @@ class TestScaleIntensity(NumpyImageTestCase2D):
                 norm = (c - mina) / (maxa - mina)
                 expected = p((norm * (2.0 - 1.0)) + 1.0)
                 assert_allclose(result[i], expected, type_test="tensor", rtol=1e-7, atol=0)
+
+    @parameterized.expand([[p, v] for p in TEST_NDARRAYS for v in (0.0, 3.0, -2.0, np.inf, -np.inf)])
+    def test_constant_input(self, p, value):
+        """a constant image should be mapped to `minv`, whatever its value."""
+        data = p(np.full((2, 4, 5), value, dtype=np.float32))
+        result = ScaleIntensity(minv=1.0, maxv=2.0)(data)
+        assert_allclose(result, p(np.ones((2, 4, 5), dtype=np.float32)), type_test="tensor")
+
+    @parameterized.expand([[3.0], [np.inf]])
+    def test_constant_input_backward(self, value):
+        """the output is constant, so the gradient is zero, but `backward` should still work."""
+        data = torch.full((2, 4, 5), value, requires_grad=True)
+        result = ScaleIntensity(minv=1.0, maxv=2.0)(data)
+        result.sum().backward()
+        assert_allclose(result.detach(), torch.ones(2, 4, 5), type_test=False)
+        assert_allclose(data.grad, torch.zeros(2, 4, 5), type_test=False)
+
+    @parameterized.expand([[p] for p in TEST_NDARRAYS])
+    def test_channel_wise_constant_channel(self, p):
+        data = np.stack([self.imt[0], np.zeros_like(self.imt[0])]).astype(np.float32)
+        result = ScaleIntensity(minv=-1.0, maxv=1.0, channel_wise=True)(p(data))
+        assert_allclose(result[0].min(), -1.0, type_test=False, atol=1e-6)
+        assert_allclose(result[0].max(), 1.0, type_test=False, atol=1e-6)
+        assert_allclose(result[1], p(np.full_like(data[1], -1.0)), type_test=False)
 
 
 if __name__ == "__main__":
