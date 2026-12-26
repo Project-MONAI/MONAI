@@ -392,6 +392,15 @@ def _zoom_for_rounded_size(zoom: Sequence[float] | float, spatial_size: Sequence
 
     The image zoom takes the floor of ``size * zoom``. In floating point ``size * (new_size / size)`` can be just below
     ``new_size``, which would give an image one pixel smaller than the boxes assume. The next larger float avoids this.
+
+    Args:
+        zoom: The zoom factor along the spatial axes.
+            If a float, zoom is the same for each spatial axis.
+            If a sequence, zoom should contain one value for each spatial axis.
+        spatial_size: The spatial size of the image before zooming.
+
+    Returns:
+        The adjusted zoom factor for each spatial axis.
     """
     zoom = ensure_tuple(zoom)
     if len(zoom) == 1:  # same factor for all spatial dims
