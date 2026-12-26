@@ -14,6 +14,7 @@ A collection of "vanilla" transforms for crop and pad operations.
 
 from __future__ import annotations
 
+import threading
 import warnings
 from collections.abc import Callable, Sequence
 from itertools import chain
@@ -1134,10 +1135,54 @@ class RandCropByPosNegLabel(Randomizable, TraceableTransform, LazyTransform, Mul
         self.num_samples = num_samples
         self.image = image
         self.image_threshold = image_threshold
-        self.centers: tuple[tuple] | None = None
+        self._centers_local = threading.local()
+        self.centers = None
         self.fg_indices = fg_indices
         self.bg_indices = bg_indices
         self.allow_smaller = allow_smaller
+
+    @property
+    def centers(self) -> tuple[tuple] | None:
+        """Return the crop centers stored for the current thread."""
+        if not hasattr(self, "_centers_local"):
+            self._centers_local = threading.local()
+        return getattr(self._centers_local, "value", None)
+
+    @centers.setter
+    def centers(self, value: tuple[tuple] | None) -> None:
+        """Store crop centers in thread-local storage for the current thread."""
+        if not hasattr(self, "_centers_local"):
+            self._centers_local = threading.local()
+        self._centers_local.value = value
+
+    def __getstate__(self):
+        state = super().__getstate__()
+        centers = self.centers
+        if isinstance(state, tuple):
+            _dict, _slots = state
+            _dict.pop("_centers_local", None)
+            _dict["_centers_state"] = centers
+            return _dict, _slots
+        state.pop("_centers_local", None)
+        state["_centers_state"] = centers
+        return state
+
+    def __setstate__(self, state):
+        if isinstance(state, tuple):
+            _dict, _slots = state
+            _dict = dict(_dict)
+            legacy_centers = _dict.pop("centers", None)
+            centers = _dict.pop("_centers_state", legacy_centers)
+            self.__dict__.update(_dict)
+            for k, v in _slots.items():
+                setattr(self, k, v)
+        else:
+            state = dict(state)
+            legacy_centers = state.pop("centers", None)
+            centers = state.pop("_centers_state", legacy_centers)
+            self.__dict__.update(state)
+        self._centers_local = threading.local()
+        self.centers = centers
 
     # pyrefly: ignore [bad-override]
     def randomize(
@@ -1212,11 +1257,12 @@ class RandCropByPosNegLabel(Randomizable, TraceableTransform, LazyTransform, Mul
                 label = self.label
             self.randomize(label, fg_indices, bg_indices, image)
         results: list[torch.Tensor] = []
-        if self.centers is not None:
+        centers = self.centers
+        if centers is not None:
             img_shape = img.peek_pending_shape() if isinstance(img, MetaTensor) else img.shape[1:]
             roi_size = fall_back_tuple(self.spatial_size, default=img_shape)
             lazy_ = self.lazy if lazy is None else lazy
-            for i, center in enumerate(self.centers):
+            for i, center in enumerate(centers):
                 cropper = SpatialCrop(roi_center=center, roi_size=roi_size, lazy=lazy_)
                 cropped = cropper(img)
                 if get_track_meta():
