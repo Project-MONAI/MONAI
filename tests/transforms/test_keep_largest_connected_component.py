@@ -428,9 +428,7 @@ class TestKeepLargestConnectedComponent(unittest.TestCase):
         original = deepcopy(input_image)
         result = converter(input_image)
         assert_allclose(input_image, original, type_test=True)
-        expected = torch.tensor(
-            [[[0, 0, 1, 0, 0], [0, 2, 1, 1, 1], [0, 2, 1, 0, 0], [0, 2, 0, 1, 0], [2, 2, 0, 0, 2]]]
-        )
+        expected = torch.tensor([[[0, 0, 1, 0, 0], [0, 2, 1, 1, 1], [0, 2, 1, 0, 0], [0, 2, 0, 1, 0], [2, 2, 0, 0, 2]]])
         assert_allclose(result, expected, type_test="tensor")
 
 
