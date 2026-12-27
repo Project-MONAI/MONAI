@@ -18,16 +18,18 @@ from monai.transforms.utils import map_spatial_axes
 
 class TestMapSpatialAxes(unittest.TestCase):
     def test_channel_first(self):
-        self.assertEqual(map_spatial_axes(4, None, channel_first=True), [1, 2, 3])
+        """Test channel-first mapping."""
+     self.assertEqual(map_spatial_axes(4, None, channel_first=True), [1, 2, 3])
         self.assertEqual(map_spatial_axes(4, [0, 1], channel_first=True), [1, 2])
         self.assertEqual(map_spatial_axes(4, [0, -1], channel_first=True), [1, 3])
 
     def test_channel_last(self):
+        """Test channel-last mapping."""
         self.assertEqual(map_spatial_axes(4, None, channel_first=False), [0, 1, 2])
         self.assertEqual(map_spatial_axes(4, [0, 1], channel_first=False), [0, 1])
         self.assertEqual(map_spatial_axes(4, [0, -1], channel_first=False), [0, -2])
         self.assertEqual(map_spatial_axes(4, [-3, -2, -1], channel_first=False), [-4, -3, -2])
 
 
-if __name__ == "__main__":
+if __name__ == "__main__"":
     unittest.main()
