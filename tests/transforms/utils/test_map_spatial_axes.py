@@ -19,7 +19,7 @@ from monai.transforms.utils import map_spatial_axes
 class TestMapSpatialAxes(unittest.TestCase):
     def test_channel_first(self):
         """Test channel-first mapping."""
-         self.assertEqual(map_spatial_axes(4, None, channel_first=True), [1, 2, 3])
+        self.assertEqual(map_spatial_axes(4, None, channel_first=True), [1, 2, 3])
         self.assertEqual(map_spatial_axes(4, [0, 1], channel_first=True), [1, 2])
         self.assertEqual(map_spatial_axes(4, [0, -1], channel_first=True), [1, 3])
 
