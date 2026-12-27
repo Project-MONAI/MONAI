@@ -196,12 +196,13 @@ class MaisiConvolution(nn.Module):
         # the splits must stay aligned with the stride, which only moves over the input if not transposed
         step = 1 if conv.transposed else conv.stride[self.dim_split]
         candidates = [n for n in range(min(self.num_splits, size // padding), 1, -1) if size // n % step == 0]
-        return min(candidates, key=lambda n: size // n + max(padding, size % n), default=1)
+        # compare the largest splits: only those in the middle, if any, overlap on both sides
+        return min(candidates, key=lambda n: size // n + max(padding if n > 2 else 0, size % n), default=1)
 
     def _split_tensor(self, x: torch.Tensor, num_splits: int, split_size: int, padding: int) -> list[torch.Tensor]:
         overlaps = [0] + [padding] * (num_splits - 1)
 
-        slices = [slice(None)] * 5
+        slices = [slice(None)] * x.dim()
         splits: list[torch.Tensor] = []
         for i in range(num_splits):
             slices[self.dim_split + 2] = slice(
@@ -216,7 +217,7 @@ class MaisiConvolution(nn.Module):
         return splits
 
     def _concatenate_tensors(self, outputs: list[torch.Tensor], split_size: int, padding: int) -> torch.Tensor:
-        slices = [slice(None)] * 5
+        slices = [slice(None)] * outputs[0].dim()
         for i in range(len(outputs)):
             start = 0 if i == 0 else padding
             # the last split keeps its whole output, which can be longer than `split_size` for transposed convolutions
