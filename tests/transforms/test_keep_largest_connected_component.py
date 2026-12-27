@@ -14,6 +14,7 @@ from __future__ import annotations
 import unittest
 from copy import deepcopy
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 from parameterized import parameterized
@@ -413,6 +414,22 @@ class TestKeepLargestConnectedComponent(unittest.TestCase):
             img = input_image.argmax(0)[None]
             result2 = KeepLargestConnectedComponent(**args)(img)
             assert_allclose(result.argmax(0)[None], result2, type_test="tensor")
+
+    @parameterized.expand(
+        [
+            ["numpy", {"independent": True}, np.array(grid_1)],
+            ["numpy", {"independent": False}, np.array(grid_1)],
+            ["tensor", {"independent": True}, torch.tensor(grid_1)],
+            ["tensor", {"independent": False}, torch.tensor(grid_1)],
+        ]
+    )
+    def test_input_not_modified(self, _, args, input_image):
+        converter = KeepLargestConnectedComponent(applied_labels=1, is_onehot=False, **args)
+        original = deepcopy(input_image)
+        result = converter(input_image)
+        assert_allclose(input_image, original, type_test=True)
+        expected = torch.tensor([[[0, 0, 1, 0, 0], [0, 2, 1, 1, 1], [0, 2, 1, 0, 0], [0, 2, 0, 1, 0], [2, 2, 0, 0, 2]]])
+        assert_allclose(result, expected, type_test="tensor")
 
 
 if __name__ == "__main__":
