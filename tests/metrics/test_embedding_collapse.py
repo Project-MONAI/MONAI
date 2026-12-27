@@ -322,6 +322,28 @@ class TestDomainShift(unittest.TestCase):
         self.assertGreaterEqual(float(score), 0.0)
         self.assertLessEqual(float(score), 1.0)
 
+    @parameterized.expand([(torch.eye(4),), (torch.zeros(4, 4),)])
+    def test_identical_degenerate_embeddings_return_none(self, emb):
+        self.assertIsNone(_domain_shift(emb, emb.clone()))
+
+    def test_distinct_degenerate_embeddings_return_none(self):
+        self.assertIsNone(_domain_shift(torch.zeros(4, 4), torch.ones(4, 4)))
+
+    @parameterized.expand([100.0, 1024.0])
+    def test_large_constant_float32_offset_preserves_score(self, offset):
+        x = torch.tensor([[0.0], [1.0], [2.0], [3.0]], dtype=torch.float32)
+        score = _domain_shift(x, x + offset)
+        self.assertIsNotNone(score)
+        self.assertAlmostEqual(float(score), 1.0, places=6)
+
+    def test_aggregate_ignores_undefined_domain_shift(self):
+        emb = torch.zeros(4, 2)
+        labels = torch.tensor([0, 0, 1, 1])
+        scores = compute_embedding_collapse(emb, labels, target_embeddings=emb.clone())
+        self.assertIsNone(scores["domain_shift"])
+        self.assertIsNotNone(scores["aggregate"])
+        self.assertEqual(float(scores["aggregate"]), 1.0)
+
     @parameterized.expand([8, 32, 128])
     def test_hsic_is_unbiased_for_independent_inputs(self, n):
         """HSIC of independent representations must average to zero at every n.

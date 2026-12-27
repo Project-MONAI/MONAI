@@ -352,8 +352,9 @@ def _domain_shift(source: torch.Tensor, target: torch.Tensor) -> torch.Tensor | 
 
     Returns:
         Scalar tensor in ``[0, 1]``, or ``None`` if either set has fewer than
-        ``_MIN_HSIC_SAMPLES`` samples.
-        1.0 = representations identical. 0.0 = representations orthogonal.
+        ``_MIN_HSIC_SAMPLES`` samples or either self-HSIC is non-positive
+        (so the normalized score is undefined). 1.0 = representations
+        identical. 0.0 = representations orthogonal.
     """
     if source.shape[0] < _MIN_HSIC_SAMPLES or target.shape[0] < _MIN_HSIC_SAMPLES:
         return None
@@ -373,7 +374,7 @@ def _domain_shift(source: torch.Tensor, target: torch.Tensor) -> torch.Tensor | 
     # The unbiased estimator can return a non-positive self-HSIC on degenerate
     # or very small samples, which would make the normaliser NaN.
     if hsic_xx <= 0.0 or hsic_yy <= 0.0:
-        return source.new_tensor(0.0)
+        return None
     return (hsic_xy / (hsic_xx * hsic_yy).sqrt()).clamp(0.0, 1.0)
 
 
@@ -432,6 +433,12 @@ def _hsic(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
         below that. ``_domain_shift`` enforces this before calling.
     """
     n = x.shape[0]
+    # Linear HSIC is invariant to feature-wise translations. Center after
+    # promoting low-precision inputs so large offsets do not erase variation.
+    x = x.to(torch.float64)
+    y = y.to(torch.float64)
+    x = x - x.mean(dim=0, keepdim=True)
+    y = y - y.mean(dim=0, keepdim=True)
     gram_x = x @ x.T
     gram_y = y @ y.T
     gram_x.fill_diagonal_(0)
