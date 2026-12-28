@@ -17,7 +17,9 @@ import torch
 import torch.nn as nn
 
 from monai.networks.blocks.convolutions import Convolution
+from monai.networks.blocks.upsample import UpSample
 from monai.networks.layers.factories import Norm
+from monai.utils import look_up_option
 
 __all__ = ["AttentionUnet"]
 
@@ -69,20 +71,53 @@ class ConvBlock(nn.Module):
 
 class UpConv(nn.Module):
 
-    def __init__(self, spatial_dims: int, in_channels: int, out_channels: int, kernel_size=3, strides=2, dropout=0.0):
+    def __init__(
+        self,
+        spatial_dims: int,
+        in_channels: int,
+        out_channels: int,
+        kernel_size=3,
+        strides=2,
+        dropout=0.0,
+        upsample_mode: str = "deconv",
+    ):
         super().__init__()
-        self.up = Convolution(
-            spatial_dims,
-            in_channels,
-            out_channels,
-            strides=strides,
-            kernel_size=kernel_size,
-            act="relu",
-            adn_ordering="NDA",
-            norm=Norm.BATCH,
-            dropout=dropout,
-            is_transposed=True,
-        )
+        self.up: nn.Module
+        if look_up_option(upsample_mode, ("deconv", "nearest")) == "deconv":
+            self.up = Convolution(
+                spatial_dims,
+                in_channels,
+                out_channels,
+                strides=strides,
+                kernel_size=kernel_size,
+                act="relu",
+                adn_ordering="NDA",
+                norm=Norm.BATCH,
+                dropout=dropout,
+                is_transposed=True,
+            )
+        else:
+            # upsample first, then convolve with stride 1, so that the kernel overlaps evenly
+            self.up = UpSample(
+                spatial_dims,
+                in_channels,
+                in_channels,
+                scale_factor=strides,
+                mode="nontrainable",
+                pre_conv=None,
+                post_conv=Convolution(
+                    spatial_dims,
+                    in_channels,
+                    out_channels,
+                    kernel_size=kernel_size,
+                    act="relu",
+                    adn_ordering="NDA",
+                    norm=Norm.BATCH,
+                    dropout=dropout,
+                ),
+                interp_mode="nearest",
+                align_corners=None,
+            )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         x_u: torch.Tensor = self.up(x)
@@ -158,6 +193,7 @@ class AttentionLayer(nn.Module):
         up_kernel_size=3,
         strides=2,
         dropout=0.0,
+        upsample_mode: str = "deconv",
     ):
         super().__init__()
         self.attention = AttentionBlock(
@@ -169,6 +205,7 @@ class AttentionLayer(nn.Module):
             out_channels=in_channels,
             strides=strides,
             kernel_size=up_kernel_size,
+            upsample_mode=upsample_mode,
         )
         self.merge = Convolution(
             spatial_dims=spatial_dims, in_channels=2 * in_channels, out_channels=in_channels, dropout=dropout
@@ -195,8 +232,12 @@ class AttentionUnet(nn.Module):
         channels (Sequence[int]): sequence of channels. Top block first. The length of `channels` should be no less than 2.
         strides (Sequence[int]): stride to use for convolutions.
         kernel_size: convolution kernel size.
-        up_kernel_size: convolution kernel size for transposed convolution layers.
+        up_kernel_size: convolution kernel size for the upsampling layers.
         dropout: dropout ratio. Defaults to no dropout.
+        upsample_mode: upsampling mode of the decoder, ``"deconv"`` or ``"nearest"``. Defaults to ``"deconv"``.
+            ``"deconv"`` uses a transposed convolution. ``"nearest"`` uses nearest-neighbor upsampling followed by a
+            convolution, which avoids the uneven kernel overlap that can cause checkerboard artifacts, and needs more
+            computation. Weights trained with one mode cannot be loaded into the other.
     """
 
     def __init__(
@@ -209,6 +250,7 @@ class AttentionUnet(nn.Module):
         kernel_size: Sequence[int] | int = 3,
         up_kernel_size: Sequence[int] | int = 3,
         dropout: float = 0.0,
+        upsample_mode: str = "deconv",
     ):
         super().__init__()
         self.dimensions = spatial_dims
@@ -218,6 +260,7 @@ class AttentionUnet(nn.Module):
         self.strides = strides
         self.kernel_size = kernel_size
         self.dropout = dropout
+        self.upsample_mode = upsample_mode
 
         head = ConvBlock(
             spatial_dims=spatial_dims,
@@ -258,6 +301,7 @@ class AttentionUnet(nn.Module):
                     up_kernel_size=self.up_kernel_size,
                     strides=strides[0],
                     dropout=dropout,
+                    upsample_mode=self.upsample_mode,
                 )
             else:
                 # the next layer is the bottom so stop recursion,
@@ -283,6 +327,7 @@ class AttentionUnet(nn.Module):
             up_kernel_size=self.up_kernel_size,
             strides=strides,
             dropout=self.dropout,
+            upsample_mode=self.upsample_mode,
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:

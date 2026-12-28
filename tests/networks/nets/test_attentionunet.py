@@ -15,8 +15,11 @@ import unittest
 
 import torch
 import torch.nn as nn
+from parameterized import parameterized
 
 import monai.networks.nets.attentionunet as att
+from monai.networks import eval_mode
+from monai.networks.layers.factories import Conv
 from tests.test_utils import skip_if_no_cuda, skip_if_quick
 
 
@@ -68,6 +71,44 @@ class TestAttentionUnet(unittest.TestCase):
         model_b = att.AttentionUnet(**args_dict, kernel_size=7)
         self.assertEqual(get_net_parameters(model_a), 3534)
         self.assertEqual(get_net_parameters(model_b), 5574)
+
+    @parameterized.expand([(2,), (3,)])
+    def test_default_upsample_mode_unchanged(self, dims):
+        """The default must stay a transposed convolution with the same weight names, so old checkpoints still load."""
+        args = (dims, 1, 2, (3, 4, 5), (2, 2))
+        default, deconv = att.AttentionUnet(*args), att.AttentionUnet(*args, upsample_mode="deconv")
+        for name in ("model.1.upconv.up.conv", "model.1.submodule.1.upconv.up.conv"):
+            self.assertIsInstance(default.get_submodule(name), Conv[Conv.CONVTRANS, dims])
+        deconv.load_state_dict(default.state_dict(), strict=True)
+        x = torch.rand(2, 1, *[16] * dims)
+        with eval_mode(default, deconv):
+            torch.testing.assert_close(default(x), deconv(x))
+
+    @parameterized.expand([(d, s) for d in (2, 3) for s in ((2, 2), (1, 2))])
+    def test_nearest_upsample_mode(self, dims, strides):
+        args = (dims, 1, 2, (3, 4, 5), strides)
+        net = att.AttentionUnet(*args, upsample_mode="nearest")
+        self.assertFalse(any(isinstance(m, Conv[Conv.CONVTRANS, dims]) for m in net.modules()))
+        self.assertEqual(get_net_parameters(net), get_net_parameters(att.AttentionUnet(*args)))
+        output = net(torch.rand(2, 1, *[16] * dims))
+        self.assertEqual(output.shape, (2, 2, *[16] * dims))
+        output.sum().backward()
+        self.assertTrue(all(p.grad is not None for p in net.parameters()))
+
+    @parameterized.expand([(d, m) for d in (2, 3) for m in ("nearest", "deconv")])
+    def test_upsample_mode_constant_input(self, dims, upsample_mode):
+        """Away from the border, a constant input stays constant with "nearest" but not with "deconv"."""
+        torch.manual_seed(0)
+        block = att.UpConv(dims, 4, 8, upsample_mode=upsample_mode)
+        with eval_mode(block):
+            output = block(torch.ones(1, 4, *[8] * dims))
+        interior = output[(..., *[slice(2, -2)] * dims)].flatten(2)
+        spread = (interior.amax(-1) - interior.amin(-1)).max().item()
+        self.assertEqual(spread < 1e-5, upsample_mode == "nearest", msg=f"spread {spread}")
+
+    def test_invalid_upsample_mode(self):
+        with self.assertRaises(ValueError):
+            att.AttentionUnet(2, 1, 2, (3, 4), (2,), upsample_mode="invalid")
 
     @skip_if_no_cuda
     def test_attentionunet_gpu(self):
