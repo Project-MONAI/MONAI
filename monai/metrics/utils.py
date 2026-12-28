@@ -552,6 +552,9 @@ def prepare_spacing(
     input spacing = [0.8, 0.5, 0.9] ->
     output spacing = [[0.8, 0.5, 0.9], [0.8, 0.5, 0.9], [0.8, 0.5, 0.9], [0.8, 0.5, 0.9]]
 
+    An example with batch_size = 2 and img_dim = 3:
+    input spacing = [[0.8], [0.7]] -> output spacing = [[0.8, 0.8, 0.8], [0.7, 0.7, 0.7]]
+
     Args:
         spacing: can be a float, a sequence of length `img_dim`, or a sequence with length `batch_size`
         that includes floats or sequences of length `img_dim`.
@@ -574,7 +577,7 @@ def prepare_spacing(
                     "if `spacing` is a sequence of sequences, "
                     f"the outer sequence should have same length as batch size ({batch_size}), got {spacing}."
                 )
-            if any(len(s) != img_dim for s in list(spacing)):
+            if any(len(s) not in (1, img_dim) for s in list(spacing)):
                 raise ValueError(
                     "each element of `spacing` list should either have same length as"
                     f"image dim ({img_dim}), got {spacing}."
@@ -584,7 +587,8 @@ def prepare_spacing(
                     f"if `spacing` is a sequence of sequences or 2D np.ndarray, "
                     f"the elements should be integers or floats, got {spacing}."
                 )
-            return list(spacing)
+            # a singleton inner sequence is isotropic spacing, applied to every image dimension
+            return [list(s) * img_dim if len(s) == 1 else s for s in list(spacing)]
         if isinstance(spacing[0], (int, float)):
             if len(spacing) != img_dim:
                 raise ValueError(
