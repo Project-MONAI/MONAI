@@ -41,6 +41,7 @@ class TestPrepareSpacing(unittest.TestCase):
         result = prepare_spacing(spacing=spacing, batch_size=batch_size, img_dim=img_dim)
         self.assertEqual(len(result), batch_size)
         for value, expected_value in zip(result, expected):
+            self.assertEqual(np.shape(value), (img_dim,))
             np.testing.assert_allclose(value, expected_value)
 
     @parameterized.expand(TEST_CASE_SINGLETON_INNER)
@@ -48,6 +49,7 @@ class TestPrepareSpacing(unittest.TestCase):
         result = prepare_spacing(spacing=np.asarray(spacing, dtype=float), batch_size=batch_size, img_dim=img_dim)
         self.assertEqual(len(result), batch_size)
         for value, expected_value in zip(result, expected):
+            self.assertEqual(np.shape(value), (img_dim,))
             np.testing.assert_allclose(value, expected_value)
 
     @parameterized.expand(TEST_CASE_INVALID)
