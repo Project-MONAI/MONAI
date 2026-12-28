@@ -133,6 +133,8 @@ class PNDMScheduler(Scheduler):
 
         self.num_inference_steps = num_inference_steps
         step_ratio = self.num_train_timesteps // self.num_inference_steps
+        # `num_inference_steps` is replaced by the number of model calls below, so keep the spacing for `step`
+        self._step_ratio = step_ratio
         # creates integer timesteps by multiplying by ratio
         # casting to int to avoid issues when num_inference_step is power of 3
         self._timesteps = (np.arange(0, num_inference_steps) * step_ratio).round().astype(np.int64)
@@ -200,7 +202,7 @@ class PNDMScheduler(Scheduler):
                 "Number of inference steps is 'None', you need to run 'set_timesteps' after creating the scheduler"
             )
 
-        diff_to_prev = 0 if self.counter % 2 else self.num_train_timesteps // self.num_inference_steps // 2
+        diff_to_prev = 0 if self.counter % 2 else self._step_ratio // 2
         prev_timestep = timestep - diff_to_prev
         timestep = self.prk_timesteps[self.counter // 4 * 4]
 
@@ -248,14 +250,14 @@ class PNDMScheduler(Scheduler):
                 "in 'prk' mode for at least 12 iterations "
             )
 
-        prev_timestep = timestep - self.num_train_timesteps // self.num_inference_steps
+        prev_timestep = timestep - self._step_ratio
 
         if self.counter != 1:
             self.ets = self.ets[-3:]
             self.ets.append(model_output)
         else:
             prev_timestep = timestep
-            timestep = timestep + self.num_train_timesteps // self.num_inference_steps
+            timestep = timestep + self._step_ratio
 
         if len(self.ets) == 1 and self.counter == 0:
             model_output = model_output
