@@ -557,11 +557,12 @@ def prepare_spacing(
 
     Args:
         spacing: can be a float, a sequence of length `img_dim`, or a sequence with length `batch_size`
-        that includes floats or sequences of length `img_dim`.
+        that includes floats or sequences of length 1 or `img_dim`. An inner sequence of length 1 is
+        isotropic spacing and is expanded to `img_dim` values.
 
     Raises:
         ValueError: when `spacing` is a sequence of sequence, where the outer sequence length does not
-        equal `batch_size` or inner sequence length does not equal `img_dim`.
+        equal `batch_size` or an inner sequence length is neither 1 nor `img_dim`.
 
     Returns:
         spacing: a sequence with length `batch_size` that includes integers, floats or sequences of length `img_dim`.
@@ -579,7 +580,7 @@ def prepare_spacing(
                 )
             if any(len(s) not in (1, img_dim) for s in list(spacing)):
                 raise ValueError(
-                    "each element of `spacing` list should either have same length as"
+                    "each element of `spacing` list should either have length 1 or the same length as"
                     f"image dim ({img_dim}), got {spacing}."
                 )
             if not all(isinstance(i, (int, float)) for s in list(spacing) for i in list(s)):
