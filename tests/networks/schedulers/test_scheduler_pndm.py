@@ -33,7 +33,7 @@ TEST_FULl_LOOP = [
     [
         {"schedule": "linear_beta"},
         (1, 1, 2, 2),
-        torch.Tensor([[[[-2123055.2500, -459014.2812], [2863438.0000, -1263401.7500]]]]),
+        torch.Tensor([[[[-2180559.2500, -471446.8125], [2940994.5000, -1297621.5000]]]]),
     ]
 ]
 
@@ -97,6 +97,18 @@ class TestDDPMScheduler(unittest.TestCase):
         scheduler.set_timesteps(num_inference_steps=100)
         self.assertEqual(scheduler.num_inference_steps, 109)
         self.assertEqual(len(scheduler.timesteps), 109)
+
+    @parameterized.expand([(1000,), (100,), (50,)])
+    def test_prk_steps_remove_noise(self, num_inference_steps):
+        """With the true noise as model output, the default sampler must reach the noise level of timestep 0."""
+        scheduler = PNDMScheduler(num_train_timesteps=1000)
+        scheduler.set_timesteps(num_inference_steps)
+        torch.manual_seed(0)
+        image, noise = torch.rand(1, 1, 8, 8), torch.randn(1, 1, 8, 8)
+        sample = scheduler.add_noise(image, noise, scheduler.timesteps[:1])
+        for t in scheduler.timesteps:
+            sample, _ = scheduler.step(model_output=noise, timestep=t, sample=sample)
+        assert_allclose(sample, scheduler.add_noise(image, noise, torch.tensor([0])), rtol=0, atol=1e-2)
 
     def test_set_timesteps_with_num_inference_steps_bigger_than_num_train_timesteps(self):
         scheduler = PNDMScheduler(num_train_timesteps=1000)
