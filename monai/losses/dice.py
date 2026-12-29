@@ -784,8 +784,8 @@ class DiceCELoss(_Loss):
                 by the given factor to reduce overfitting.
                 Defaults to 0.0.
             ignore_index: single integer class index (or sentinel value) to ignore in both losses.
-                Ignored voxels are also left out of the mean of the cross entropy loss, which is 0 if every voxel
-                is ignored. For one-hot targets, a value outside of the class range ignores the voxels
+                Ignored voxels are also left out of the mean of the cross entropy loss. The total loss is 0 if every
+                voxel is ignored. For one-hot targets, a value outside of the class range ignores the voxels
                 where all channels are zero. Defaults to None.
 
         """
@@ -837,7 +837,8 @@ class DiceCELoss(_Loss):
         """
         loss = (loss * mask).sum()
         if self.cross_entropy.reduction == LossReduction.MEAN.value:
-            loss = loss / mask.sum().clamp(min=1e-5)
+            # count in float32, half precision overflows from 65520 voxels on
+            loss = loss / mask.sum(dtype=torch.float32).clamp(min=1e-5)
         return loss
 
     def ce(self, input: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
@@ -852,8 +853,6 @@ class DiceCELoss(_Loss):
         if n_pred_ch != n_target_ch and n_target_ch == 1:
             target = torch.squeeze(target, dim=1)
             target = target.long()
-            if mask is not None and not mask.any():
-                return input.sum() * 0.0  # the mean over no voxels would be NaN
             return self.cross_entropy(input, target)  # type: ignore[no-any-return]
 
         if not torch.is_floating_point(target):
@@ -915,6 +914,10 @@ class DiceCELoss(_Loss):
                 "number of channels for target is neither 1 (without one-hot encoding) nor the same as input, "
                 f"got shape {input.shape} and {target.shape}."
             )
+
+        mask = create_ignore_mask(target, self.ignore_index)
+        if mask is not None and not mask.any():
+            return (input * 0.0).sum()  # the mean over no voxels would be NaN
 
         dice_loss = self.dice(input, target)
         ce_loss = self.ce(input, target) if input.shape[1] != 1 else self.bce(input, target)

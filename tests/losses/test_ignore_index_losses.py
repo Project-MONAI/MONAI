@@ -225,6 +225,37 @@ class TestIgnoreIndexLosses(unittest.TestCase):
         torch.testing.assert_close(loss, torch.zeros_like(loss))
         torch.testing.assert_close(input_data.grad, torch.zeros_like(input_data))
 
+    @parameterized.expand([("label", 255), ("onehot", 255), ("binary", 255)])
+    def test_dice_ce_loss_all_ignored_smoothing(self, target_format, ignore_index):
+        """The loss is zero if every voxel is ignored, also if the Dice term alone would be `1 - smooth_nr / smooth_dr`."""
+        loss_class, input_data, target = self._dice_ce_data(target_format, ignore_index, {})
+        loss = loss_class(ignore_index=ignore_index, smooth_nr=0.0, smooth_dr=1e-5)
+        result = loss(input_data[:, :, :2], target[:, :, :2])
+        torch.testing.assert_close(result, torch.zeros_like(result))
+
+    def test_dice_ce_loss_all_ignored_half(self):
+        """The sum of the input overflows in half precision, the loss must still be zero."""
+        input_data = torch.ones(1, 3, 256, 256, dtype=torch.float16, requires_grad=True)
+        target = torch.full((1, 1, 256, 256), 255)
+        loss = DiceCELoss(softmax=True, to_onehot_y=True, ignore_index=255)(input_data, target)
+        loss.backward()
+        torch.testing.assert_close(loss, torch.zeros_like(loss))
+        torch.testing.assert_close(input_data.grad, torch.zeros_like(input_data))
+
+    def test_dice_ce_loss_half_target(self):
+        """The number of voxels overflows in half precision, the cross entropy term must not vanish."""
+        input_data = torch.randn(1, 3, 258, 256, requires_grad=True)
+        labels = torch.randint(0, 2, (1, 1, 258, 256))
+        labels[:, :, :2] = 2
+        target = torch.cat([labels == i for i in range(3)], dim=1).to(torch.float16)
+        loss = DiceCELoss(softmax=True, ignore_index=2, lambda_dice=0.0)(input_data, target)
+        expected = DiceCELoss(softmax=True, lambda_dice=0.0)(input_data[:, :, 2:], target[:, :, 2:])
+        torch.testing.assert_close(loss, expected)
+
+        (grad,) = torch.autograd.grad(loss, input_data)
+        (expected_grad,) = torch.autograd.grad(expected, input_data)
+        torch.testing.assert_close(grad, expected_grad)
+
 
 if __name__ == "__main__":
     unittest.main()
