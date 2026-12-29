@@ -210,6 +210,12 @@ class DiceLoss(_Loss):
         numerator = 2 * tp + self.smooth_nr
         denominator = 2 * (tp + fp + fn) + self.smooth_dr
 
+        if mask is not None:
+            # the loss is 0, for any smoothing values, where every voxel is ignored
+            labeled = mask.sum(dim=reduce_axis) > 0
+            numerator = torch.where(labeled, numerator, torch.ones_like(numerator))
+            denominator = torch.where(labeled, denominator, torch.ones_like(denominator))
+
         f: torch.Tensor = 1 - numerator / denominator
 
         num_of_classes = target.shape[1]
@@ -720,8 +726,7 @@ class DiceCELoss(_Loss):
     Compute both Dice loss and Cross Entropy Loss, and return the weighted sum of these two losses.
     The details of Dice loss is shown in ``monai.losses.DiceLoss``.
     The details of Cross Entropy Loss is shown in ``torch.nn.CrossEntropyLoss`` and ``torch.nn.BCEWithLogitsLoss()``.
-    In this implementation, two deprecated parameters ``size_average`` and ``reduce``, and the parameter ``ignore_index`` are
-    not supported.
+    In this implementation, two deprecated parameters ``size_average`` and ``reduce`` are not supported.
 
     """
 
@@ -742,6 +747,7 @@ class DiceCELoss(_Loss):
         lambda_dice: float = 1.0,
         lambda_ce: float = 1.0,
         label_smoothing: float = 0.0,
+        ignore_index: int | None = None,
     ) -> None:
         """
         Args:
@@ -783,6 +789,10 @@ class DiceCELoss(_Loss):
             label_smoothing: a value in [0, 1] range. If > 0, the labels are smoothed
                 by the given factor to reduce overfitting.
                 Defaults to 0.0.
+            ignore_index: single integer class index (or sentinel value) to ignore in both losses.
+                Ignored voxels are also left out of the mean of the cross entropy loss. The total loss is 0 if every
+                voxel is ignored. For one-hot targets, a value outside of the class range ignores the voxels
+                where all channels are zero. Defaults to None.
 
         """
         super().__init__()
@@ -805,8 +815,14 @@ class DiceCELoss(_Loss):
             smooth_dr=smooth_dr,
             batch=batch,
             weight=dice_weight,
+            ignore_index=ignore_index,
         )
-        self.cross_entropy = nn.CrossEntropyLoss(weight=weight, reduction=reduction, label_smoothing=label_smoothing)
+        self.cross_entropy = nn.CrossEntropyLoss(
+            weight=weight,
+            ignore_index=-100 if ignore_index is None else ignore_index,  # -100 is the default of PyTorch
+            reduction=reduction,
+            label_smoothing=label_smoothing,
+        )
         self.binary_cross_entropy = nn.BCEWithLogitsLoss(pos_weight=weight, reduction=reduction)
         if lambda_dice < 0.0:
             raise ValueError("lambda_dice should be no less than 0.0.")
@@ -814,6 +830,25 @@ class DiceCELoss(_Loss):
             raise ValueError("lambda_ce should be no less than 0.0.")
         self.lambda_dice = lambda_dice
         self.lambda_ce = lambda_ce
+        self.ignore_index = ignore_index
+
+    def _masked_reduction(self, loss: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+        """
+        Reduce a voxelwise loss over the voxels that are not ignored.
+
+        Args:
+            loss: voxelwise loss.
+            mask: mask with the same shape as `loss`, 0 for ignored voxels.
+
+        Returns:
+            Sum or mean of the loss over the voxels that are not ignored, depending on the reduction.
+
+        """
+        mask = mask.to(loss)
+        loss = (loss * mask).sum()
+        if self.cross_entropy.reduction == LossReduction.MEAN.value:
+            loss = loss / mask.sum().clamp(min=1e-5)
+        return loss
 
     def ce(self, input: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
         """
@@ -823,11 +858,28 @@ class DiceCELoss(_Loss):
 
         """
         n_pred_ch, n_target_ch = input.shape[1], target.shape[1]
+        mask = create_ignore_mask(target, self.ignore_index)
         if n_pred_ch != n_target_ch and n_target_ch == 1:
             target = torch.squeeze(target, dim=1)
             target = target.long()
-        elif not torch.is_floating_point(target):
+            return self.cross_entropy(input, target)  # type: ignore[no-any-return]
+
+        if not torch.is_floating_point(target):
             target = target.to(dtype=input.dtype)
+
+        if mask is not None:
+            # PyTorch does not support `ignore_index` for targets with class probabilities
+            if input.dtype == torch.float16 or input.dtype == torch.bfloat16:
+                input = input.float()  # the loss and its sum can overflow in half precision
+            weight = self.cross_entropy.weight
+            loss = F.cross_entropy(
+                input,
+                target.to(input),
+                weight=weight.to(input) if weight is not None else None,
+                reduction="none",
+                label_smoothing=self.cross_entropy.label_smoothing,
+            )
+            return self._masked_reduction(loss, mask.squeeze(1))
 
         return self.cross_entropy(input, target)  # type: ignore[no-any-return]
 
@@ -836,6 +888,17 @@ class DiceCELoss(_Loss):
         Compute Binary CrossEntropy loss for the input logits and target in one single class.
 
         """
+        mask = create_ignore_mask(target, self.ignore_index)
+        if mask is not None:
+            if input.dtype == torch.float16 or input.dtype == torch.bfloat16:
+                input = input.float()  # the loss and its sum can overflow in half precision
+            # mask before the conversion, `ignore_index` can be out of range for the type of the input
+            target = (target * mask).to(input)
+            loss = F.binary_cross_entropy_with_logits(
+                input, target, pos_weight=self.binary_cross_entropy.pos_weight, reduction="none"
+            )
+            return self._masked_reduction(loss, mask)
+
         if not torch.is_floating_point(target):
             target = target.to(dtype=input.dtype)
 
@@ -867,6 +930,10 @@ class DiceCELoss(_Loss):
                 "number of channels for target is neither 1 (without one-hot encoding) nor the same as input, "
                 f"got shape {input.shape} and {target.shape}."
             )
+
+        mask = create_ignore_mask(target, self.ignore_index)
+        if mask is not None and not mask.any():
+            return (input * 0.0).sum()  # the mean over no voxels would be NaN
 
         dice_loss = self.dice(input, target)
         ce_loss = self.ce(input, target) if input.shape[1] != 1 else self.bce(input, target)
