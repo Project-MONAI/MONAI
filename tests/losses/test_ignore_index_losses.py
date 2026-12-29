@@ -13,15 +13,17 @@
 from __future__ import annotations
 
 import unittest
+from functools import partial
 
 import torch
 from parameterized import parameterized
 
-from monai.losses import AsymmetricUnifiedFocalLoss, DiceLoss, FocalLoss, TverskyLoss
+from monai.losses import AsymmetricUnifiedFocalLoss, DiceCELoss, DiceLoss, FocalLoss, TverskyLoss
 
 # Defining test cases: (LossClass, args)
 TEST_CASES = [
     (DiceLoss, {"sigmoid": True}),
+    (DiceCELoss, {"sigmoid": True}),
     (FocalLoss, {"use_softmax": False}),
     (TverskyLoss, {"sigmoid": True}),
     (AsymmetricUnifiedFocalLoss, {}),
@@ -29,6 +31,7 @@ TEST_CASES = [
 
 CLASS_INDEX_TEST_CASES = [
     (DiceLoss, {"softmax": True, "to_onehot_y": True}),
+    (DiceCELoss, {"softmax": True, "to_onehot_y": True}),
     (FocalLoss, {"use_softmax": True, "to_onehot_y": True}),
     (TverskyLoss, {"softmax": True, "to_onehot_y": True}),
     (AsymmetricUnifiedFocalLoss, {"to_onehot_y": True}),
@@ -36,8 +39,30 @@ CLASS_INDEX_TEST_CASES = [
 
 SENTINEL_ONEHOT_TEST_CASES = [
     (DiceLoss, {"softmax": True}),
+    (DiceCELoss, {"softmax": True}),
     (FocalLoss, {"use_softmax": True}),
     (TverskyLoss, {"softmax": True}),
+]
+
+# target format, ignore_index, extra arguments of DiceCELoss
+DICE_CE_TEST_CASES = [
+    (target_format, ignore_index, kwargs)
+    for target_format, ignore_index in [
+        ("label", 255),
+        ("label", -1),
+        ("label", 2),
+        ("onehot", 255),
+        ("onehot", 2),
+        ("binary", 255),
+    ]
+    for kwargs in [
+        {},
+        {"reduction": "sum"},
+        {"weight": True},
+        {"include_background": False, "weight": True, "batch": True},
+        {"label_smoothing": 0.1},
+    ]
+    if not (target_format == "binary" and ("label_smoothing" in kwargs or "include_background" in kwargs))
 ]
 
 
@@ -158,6 +183,47 @@ class TestIgnoreIndexLosses(unittest.TestCase):
         loss_ref = FocalLoss(**kwargs)
         torch.testing.assert_close(loss_ign(input_data, target), loss_ref(input_data[:, :, 2:], target[:, :, 2:]))
         torch.testing.assert_close(loss_ign(input_data, target_no_ignore), loss_ref(input_data, target_no_ignore))
+
+    @staticmethod
+    def _dice_ce_data(target_format, ignore_index, kwargs):
+        """Return a loss factory, an input, and a target whose first two rows are ignored."""
+        num_classes = 1 if target_format == "binary" else 3
+        kwargs = dict(kwargs)
+        if kwargs.pop("weight", False):
+            kwargs["weight"] = torch.tensor([2.0]) if num_classes == 1 else torch.tensor([0.5, 1.0, 2.0])
+        kwargs["sigmoid" if num_classes == 1 else "softmax"] = True
+        kwargs["to_onehot_y"] = target_format == "label"
+
+        input_data = torch.randn(2, num_classes, 6, 4)
+        target = torch.randint(0, 2, (2, 1, 6, 4))
+        target[:, :, :2] = ignore_index
+        if target_format == "onehot":
+            # voxels with a label outside of the class range have no channel set
+            target = torch.cat([target == i for i in range(num_classes)], dim=1).long()
+        return partial(DiceCELoss, **kwargs), input_data, target
+
+    @parameterized.expand(DICE_CE_TEST_CASES)
+    def test_dice_ce_loss_matches_crop(self, target_format, ignore_index, kwargs):
+        """Ignoring voxels gives the same loss as cropping them away, and no gradient for them."""
+        loss_class, input_data, target = self._dice_ce_data(target_format, ignore_index, kwargs)
+        input_data.requires_grad_()
+        loss = loss_class(ignore_index=ignore_index)(input_data, target)
+        expected = loss_class()(input_data[:, :, 2:], target[:, :, 2:])
+        torch.testing.assert_close(loss, expected)
+
+        (grad,) = torch.autograd.grad(loss, input_data)
+        (expected_grad,) = torch.autograd.grad(expected, input_data)
+        torch.testing.assert_close(grad, expected_grad)
+
+    @parameterized.expand([("label", 255), ("label", 2), ("onehot", 255), ("onehot", 2), ("binary", 255)])
+    def test_dice_ce_loss_all_ignored(self, target_format, ignore_index):
+        """The loss and its gradient are zero, not NaN, if every voxel is ignored."""
+        loss_class, input_data, target = self._dice_ce_data(target_format, ignore_index, {})
+        input_data, target = input_data[:, :, :2].requires_grad_(), target[:, :, :2]
+        loss = loss_class(ignore_index=ignore_index)(input_data, target)
+        loss.backward()
+        torch.testing.assert_close(loss, torch.zeros_like(loss))
+        torch.testing.assert_close(input_data.grad, torch.zeros_like(input_data))
 
 
 if __name__ == "__main__":
