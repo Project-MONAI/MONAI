@@ -118,9 +118,7 @@ if has_triton:
             y = tl.where(y_valid, y_i64, 0).to(tl.int32)
 
             x = tl.load(
-                input_ptr + b_in_base + c_offs_i64[:, None] * n_i64 + n_offs[None, :],
-                mask=cn_mask,
-                other=-float("inf"),
+                input_ptr + b_in_base + c_offs_i64[:, None] * n_i64 + n_offs[None, :], mask=cn_mask, other=-float("inf")
             ).to(acc_dtype)
 
             m_val = tl.max(x, axis=0)
@@ -129,11 +127,7 @@ if has_triton:
             sum_exp = tl.sum(exp_x, axis=0)
             sum_exp = tl.where(n_mask, sum_exp, 1.0)
 
-            m_yc = tl.load(
-                dist_ptr + y[None, :] * num_classes + c_offs[:, None],
-                mask=cn_mask,
-                other=0.0,
-            ).to(acc_dtype)
+            m_yc = tl.load(dist_ptr + y[None, :] * num_classes + c_offs[:, None], mask=cn_mask, other=0.0).to(acc_dtype)
             d = tl.sum(m_yc * exp_x, axis=0) / sum_exp
 
             if is_gdl:
@@ -204,9 +198,7 @@ if has_triton:
         g = tl.load(gamma_ptr + b * num_classes + y, mask=n_mask, other=0.0).to(acc_dtype)
 
         x = tl.load(
-            input_ptr + b_in_base + c_offs_i64[:, None] * n_i64 + n_offs[None, :],
-            mask=cn_mask,
-            other=-float("inf"),
+            input_ptr + b_in_base + c_offs_i64[:, None] * n_i64 + n_offs[None, :], mask=cn_mask, other=-float("inf")
         ).to(acc_dtype)
 
         m_val = tl.max(x, axis=0)
@@ -216,11 +208,7 @@ if has_triton:
         sum_exp = tl.where(n_mask, sum_exp, 1.0)
         p = exp_x / sum_exp[None, :]
 
-        m_yc = tl.load(
-            dist_ptr + y[None, :] * num_classes + c_offs[:, None],
-            mask=cn_mask,
-            other=0.0,
-        ).to(acc_dtype)
+        m_yc = tl.load(dist_ptr + y[None, :] * num_classes + c_offs[:, None], mask=cn_mask, other=0.0).to(acc_dtype)
         d = tl.sum(m_yc * p, axis=0)
 
         grad = g[None, :] * p * (m_yc - d[None, :])
@@ -400,11 +388,7 @@ if has_triton:
             p_c = _exp_val(x_c - m_val, use_fp64) * inv_l
             m_yc = tl.load(dist_ptr + y * num_classes + c, mask=n_mask, other=0.0).to(acc_dtype)
             grad_c = g * p_c * (m_yc - d)
-            tl.store(
-                grad_ptr + b_in_base + c * n_i64 + n_offs,
-                grad_c.to(grad_ptr.dtype.element_ty),
-                mask=n_mask,
-            )
+            tl.store(grad_ptr + b_in_base + c * n_i64 + n_offs, grad_c.to(grad_ptr.dtype.element_ty), mask=n_mask)
 
 
 def _pytorch_reference_forward(
