@@ -314,6 +314,167 @@ class TestGeneralizedWassersteinDiceLoss(unittest.TestCase):
 
         test_script_save(loss, pred_very_good, target)
 
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA required for Triton parity test")
+    def test_cuda_triton_parity(self):
+        """Verify CUDA fused Triton path matches pure-PyTorch reference in forward and backward."""
+        import monai.losses.dice as dice_mod
+
+        if not dice_mod._has_triton_wdice:
+            self.skipTest("Triton is not installed")
+
+        torch.manual_seed(0)
+        configs = [
+            # (B, C, spatial, weighting_mode, reduction, dtype, target_dtype)
+            (2, 3, (16, 16), "default", "mean", torch.float32, torch.int64),
+            (2, 3, (16, 16), "GDL", "mean", torch.float32, torch.int64),
+            (2, 4, (8, 8, 8), "default", "sum", torch.float32, torch.int32),
+            (2, 4, (8, 8, 8), "GDL", "none", torch.float32, torch.uint8),
+            (2, 14, (8, 8, 8), "GDL", "mean", torch.float32, torch.int64),
+            (1, 24, (6, 6, 6), "default", "mean", torch.float32, torch.int64),
+            (1, 24, (6, 6, 6), "GDL", "mean", torch.float32, torch.int64),
+            (2, 4, (8, 8, 8), "default", "mean", torch.float64, torch.int64),
+            (2, 4, (8, 8, 8), "GDL", "mean", torch.float64, torch.int64),
+            (1, 24, (6, 6, 6), "GDL", "mean", torch.float64, torch.int64),
+            (2, 4, (8, 8, 8), "default", "mean", torch.float16, torch.int64),
+            (2, 4, (8, 8, 8), "GDL", "mean", torch.bfloat16, torch.int64),
+        ]
+
+        for b, c, spatial, w_mode, red, dtype, tgt_dtype in configs:
+            dist_m = np.ones((c, c), dtype=np.float32)
+            np.fill_diagonal(dist_m, 0.0)
+            for i in range(1, c):
+                for j in range(1, c):
+                    if i != j:
+                        dist_m[i, j] = 0.25 + 0.5 * (abs(i - j) / max(1, c - 1))
+
+            loss_fn = GeneralizedWassersteinDiceLoss(dist_matrix=dist_m, weighting_mode=w_mode, reduction=red)
+            x_base = torch.randn((b, c, *spatial), device="cuda", dtype=dtype)
+            y = torch.randint(0, c, (b, *spatial), device="cuda", dtype=torch.long).to(tgt_dtype)
+
+            x_ref = x_base.detach().clone().requires_grad_(True)
+            orig_flag = dice_mod._has_triton_wdice
+            dice_mod._has_triton_wdice = False
+            try:
+                l_ref = loss_fn(x_ref, y)
+                (l_ref.sum() if red == "none" else l_ref).backward()
+            finally:
+                dice_mod._has_triton_wdice = orig_flag
+
+            x_tri = x_base.detach().clone().requires_grad_(True)
+            l_tri = loss_fn(x_tri, y)
+            (l_tri.sum() if red == "none" else l_tri).backward()
+
+            self.assertEqual(l_tri.dtype, l_ref.dtype)
+            self.assertEqual(x_tri.grad.dtype, x_ref.grad.dtype)
+            tol = 1e-12 if dtype == torch.float64 else (1e-5 if dtype == torch.float32 else 5e-3)
+            self.assertLessEqual(
+                float((l_tri.double() - l_ref.double()).abs().max().item()),
+                tol,
+                msg=f"Forward mismatch for C={c}, mode={w_mode}, red={red}, dtype={dtype}",
+            )
+            self.assertLessEqual(
+                float((x_tri.grad.double() - x_ref.grad.double()).abs().max().item()),
+                tol,
+                msg=f"Backward mismatch for C={c}, mode={w_mode}, red={red}, dtype={dtype}",
+            )
+
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA required for Triton edge-case tests")
+    def test_cuda_triton_edge_cases(self):
+        """Verify inference_mode matrix, numpy mutation isolation, double precision, -inf prefix, OOB labels, and create_graph."""
+        import monai.losses.dice as dice_mod
+
+        if not dice_mod._has_triton_wdice:
+            self.skipTest("Triton is not installed")
+
+        def _run_ref(loss_fn, inp, tgt):
+            orig_flag = dice_mod._has_triton_wdice
+            dice_mod._has_triton_wdice = False
+            try:
+                return loss_fn(inp, tgt)
+            finally:
+                dice_mod._has_triton_wdice = orig_flag
+
+        # 1. Inference-mode distance matrix (no _version access error)
+        with torch.inference_mode():
+            inf_m = torch.tensor([[0.0, 1.0], [1.0, 0.0]], dtype=torch.float32)
+        loss_inf = GeneralizedWassersteinDiceLoss(dist_matrix=inf_m)
+        x_small = torch.randn((1, 2, 4, 4), device="cuda", dtype=torch.float32)
+        y_small = torch.randint(0, 2, (1, 4, 4), device="cuda", dtype=torch.int64)
+        self.assertAlmostEqual(float(loss_inf(x_small, y_small)), float(_run_ref(loss_inf, x_small, y_small)), places=5)
+
+        # 2. Mutating caller-owned NumPy distance matrix must not desync cached CUDA copy
+        np_m = np.array([[0.0, 1.0, 1.0], [1.0, 0.0, 0.5], [1.0, 0.5, 0.0]], dtype=np.float32)
+        loss_np = GeneralizedWassersteinDiceLoss(dist_matrix=np_m)
+        x3 = torch.randn((1, 3, 4, 4), device="cuda", dtype=torch.float32)
+        y3 = torch.randint(0, 3, (1, 4, 4), device="cuda", dtype=torch.int64)
+        l_before = float(loss_np(x3, y3))
+        np_m[1, 2] = 0.0
+        np_m[2, 1] = 0.0
+        l_after = float(loss_np(x3, y3))
+        l_after_ref = float(_run_ref(loss_np, x3, y3))
+        self.assertAlmostEqual(l_after, l_before, places=6)
+        self.assertAlmostEqual(l_after, l_after_ref, places=5)
+
+        # 3. Promoted float64 precision when dist_matrix is float64 and logits are float32
+        dist_f64 = torch.tensor([[0.0, 1.0], [1.0, 0.0]], dtype=torch.float64)
+        loss_f64 = GeneralizedWassersteinDiceLoss(dist_matrix=dist_f64, smooth_nr=1e-50, smooth_dr=1e-50)
+        x_extreme = torch.tensor([[[1000.0], [0.0]]], device="cuda", dtype=torch.float32)
+        y_zero = torch.tensor([[0]], device="cuda", dtype=torch.int64)
+        out_f64 = loss_f64(x_extreme, y_zero)
+        ref_f64 = _run_ref(loss_f64, x_extreme, y_zero)
+        self.assertFalse(torch.isnan(out_f64).any())
+        self.assertAlmostEqual(float(out_f64), float(ref_f64), places=12)
+
+        # 4. Leading -inf logits in streaming kernels (C=24)
+        c_stream = 24
+        dist_24 = np.ones((c_stream, c_stream), dtype=np.float32)
+        np.fill_diagonal(dist_24, 0.0)
+        for mode in ("default", "GDL"):
+            loss_24 = GeneralizedWassersteinDiceLoss(dist_matrix=dist_24, weighting_mode=mode)
+            x_inf = torch.zeros((1, c_stream, 4, 4), device="cuda", dtype=torch.float32)
+            x_inf[:, 0, :, :] = float("-inf")
+            x_inf[:, 1, :, :] = float("-inf")
+            y_24 = torch.randint(0, c_stream, (1, 4, 4), device="cuda", dtype=torch.int64)
+
+            x_tri = x_inf.clone().requires_grad_(True)
+            l_tri = loss_24(x_tri, y_24)
+            l_tri.backward()
+
+            x_ref = x_inf.clone().requires_grad_(True)
+            l_ref = _run_ref(loss_24, x_ref, y_24)
+            l_ref.backward()
+
+            self.assertFalse(torch.isnan(l_tri).any())
+            self.assertFalse(torch.isnan(x_tri.grad).any())
+            self.assertAlmostEqual(float(l_tri.detach()), float(l_ref.detach()), places=5)
+            self.assertLessEqual(float((x_tri.grad - x_ref.grad).abs().max().item()), 1e-5)
+
+        # 5. Out-of-bounds target labels (including int64 2**32 that would wrap in int32)
+        for bad_val in (2**32, -1, 3):
+            y_bad = torch.tensor([[[bad_val, 0], [1, 2]]], device="cuda", dtype=torch.int64)
+            x_ok = torch.randn((1, 3, 2, 2), device="cuda", dtype=torch.float32)
+            with self.assertRaises(IndexError):
+                loss_np(x_ok, y_bad)
+
+        # 6. Higher-order gradients (create_graph=True / Hessian-vector product)
+        for mode in ("default", "GDL"):
+            loss_ho = GeneralizedWassersteinDiceLoss(dist_matrix=dist_f64.float(), weighting_mode=mode)
+            v = torch.randn((1, 2, 4, 4), device="cuda", dtype=torch.float32)
+
+            x_tri = x_small.detach().clone().requires_grad_(True)
+            l_tri = loss_ho(2.0 * x_tri, y_small)
+            (g_tri,) = torch.autograd.grad(l_tri, x_tri, create_graph=True)
+            self.assertTrue(g_tri.requires_grad)
+            (hvp_tri,) = torch.autograd.grad((g_tri * v).sum(), x_tri)
+
+            x_ref = x_small.detach().clone().requires_grad_(True)
+            l_ref = _run_ref(loss_ho, 2.0 * x_ref, y_small)
+            (g_ref,) = torch.autograd.grad(l_ref, x_ref, create_graph=True)
+            (hvp_ref,) = torch.autograd.grad((g_ref * v).sum(), x_ref)
+
+            self.assertLessEqual(float((g_tri - g_ref).abs().max().item()), 1e-5)
+            self.assertLessEqual(float((hvp_tri - hvp_ref).abs().max().item()), 1e-4)
+
 
 if __name__ == "__main__":
     unittest.main()
