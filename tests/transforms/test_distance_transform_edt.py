@@ -18,6 +18,8 @@ import torch
 from parameterized import parameterized
 
 from monai.transforms import DistanceTransformEDT, DistanceTransformEDTd
+from monai.transforms.utils import distance_transform_edt
+from monai.transforms.utils_triton_edt import has_triton
 from tests.test_utils import assert_allclose, has_cupy, optional_import, skip_if_no_cuda
 
 momorphology, has_cucim = optional_import("cucim.core.operations.morphology")
@@ -196,6 +198,57 @@ class TestDistanceTransformEDT(unittest.TestCase):
         transform = DistanceTransformEDT()
         with self.assertRaises(RuntimeError):
             transform(input_)
+
+    @parameterized.expand(TEST_CASES)
+    @skip_if_no_cuda
+    @unittest.skipUnless(has_triton, "Triton is required.")
+    def test_triton_transform(self, input, expected_output):
+        input_ = torch.tensor(input, device="cuda")
+        transform = DistanceTransformEDT()
+        output = transform(input_)
+        self.assertEqual(output.device.type, "cuda")
+        assert_allclose(output.cpu().numpy(), expected_output, atol=1e-4, rtol=1e-4, type_test=False)
+
+    @parameterized.expand(SAMPLING_TEST_CASES)
+    @skip_if_no_cuda
+    @unittest.skipUnless(has_triton, "Triton is required.")
+    def test_triton_sampling(self, sampling, input, expected_output):
+        input_ = torch.tensor(input, device="cuda")
+        transform = DistanceTransformEDT(sampling=sampling)
+        output = transform(input_)
+        self.assertEqual(output.device.type, "cuda")
+        assert_allclose(output.cpu().numpy(), expected_output, atol=1e-4, rtol=1e-4, type_test=False)
+
+    @skip_if_no_cuda
+    @unittest.skipUnless(has_triton, "Triton is required.")
+    @unittest.skipUnless(has_ndimage, "SciPy is required.")
+    def test_triton_3d_anisotropic_and_edge_cases(self):
+        rng = np.random.default_rng(42)
+        arr = (rng.random((2, 19, 23, 17)) > 0.2).astype(np.float32)
+        arr[:, 0, 0, 0] = 0.0
+        sampling = [1.5, 0.7, 0.7]
+
+        ref = np.stack([ndimage.distance_transform_edt(arr[c], sampling=sampling) for c in range(2)], axis=0)
+        t_in = torch.from_numpy(arr).cuda()
+        out_fp32 = distance_transform_edt(t_in, sampling=sampling, float64_distances=False)
+        out_fp64 = distance_transform_edt(t_in, sampling=sampling, float64_distances=True)
+        assert_allclose(out_fp32.cpu().numpy(), ref, atol=1e-5, rtol=1e-5, type_test=False)
+        assert_allclose(out_fp64.cpu().numpy(), ref, atol=1e-12, rtol=1e-12, type_test=False)
+
+        # All-zero and all-one edge cases must match SciPy
+        for fill_val in (0.0, 1.0):
+            edge = np.full((1, 11, 13, 7), fill_val, dtype=np.float32)
+            ref_edge = ndimage.distance_transform_edt(edge[0], sampling=sampling)[None]
+            out_edge = distance_transform_edt(torch.from_numpy(edge).cuda(), sampling=sampling, float64_distances=True)
+            assert_allclose(out_edge.cpu().numpy(), ref_edge, atol=1e-12, rtol=1e-12, type_test=False)
+
+        # Non-contiguous tensor
+        t_nc = t_in.transpose(1, 3)
+        ref_nc = np.stack(
+            [ndimage.distance_transform_edt(arr.transpose(0, 3, 2, 1)[c], sampling=sampling) for c in range(2)], axis=0
+        )
+        out_nc = distance_transform_edt(t_nc, sampling=sampling)
+        assert_allclose(out_nc.cpu().numpy(), ref_nc, atol=1e-5, rtol=1e-5, type_test=False)
 
 
 if __name__ == "__main__":

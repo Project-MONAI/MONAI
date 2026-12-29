@@ -213,6 +213,23 @@ class TestHausdorffDTLoss(unittest.TestCase):
             loss = HausdorffDTLoss(include_background=include_background, softmax=softmax, to_onehot_y=to_onehot_y)
             loss.forward(chn_input, chn_target)
 
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA required")
+    def test_cuda_cpu_forward_backward_parity(self):
+        torch.manual_seed(0)
+        x_cpu = torch.randn((2, 4, 16, 16, 16), requires_grad=True)
+        y_cpu = torch.randint(0, 3, (2, 1, 16, 16, 16))  # class 3 intentionally empty
+        x_gpu = x_cpu.detach().cuda().requires_grad_(True)
+        y_gpu = y_cpu.cuda()
+
+        loss_fn = HausdorffDTLoss(include_background=False, to_onehot_y=True, softmax=True)
+        l_cpu = loss_fn(x_cpu, y_cpu)
+        l_cpu.backward()
+        l_gpu = loss_fn(x_gpu, y_gpu)
+        l_gpu.backward()
+
+        np.testing.assert_allclose(l_gpu.detach().cpu().numpy(), l_cpu.detach().numpy(), rtol=1e-5, atol=1e-5)
+        np.testing.assert_allclose(x_gpu.grad.cpu().numpy(), x_cpu.grad.numpy(), rtol=1e-5, atol=1e-5)
+
 
 @skipUnless(has_scipy, "Scipy required")
 class TesLogtHausdorffDTLoss(unittest.TestCase):
