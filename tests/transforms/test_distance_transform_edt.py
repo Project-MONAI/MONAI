@@ -265,11 +265,7 @@ class TestDistanceTransformEDT(unittest.TestCase):
             assert_allclose(out.cpu().numpy(), ref, atol=1e-12, rtol=1e-12, type_test=False)
 
         # Zero-spacing inputs (all-zero, all-one, and mixed masks) must match SciPy
-        for mask_2d in (
-            np.zeros((1, 8, 10), dtype=np.float32),
-            np.ones((1, 8, 10), dtype=np.float32),
-            arr,
-        ):
+        for mask_2d in (np.zeros((1, 8, 10), dtype=np.float32), np.ones((1, 8, 10), dtype=np.float32), arr):
             t_mask = torch.from_numpy(mask_2d).cuda()
             for sp in ([0.0, 1.0], [1.0, 0.0], [0.0, 0.0]):
                 ref = ndimage.distance_transform_edt(mask_2d[0], sampling=sp)[None]

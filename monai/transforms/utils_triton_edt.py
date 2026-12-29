@@ -197,9 +197,9 @@ if has_triton:
                         k_safe = tl.maximum(k, 0).to(tl.int64)
                         p = tl.load(v_ws_ptr + ws_base_v + k_safe * block_inner, mask=active, other=0)
                         fp = tl.load(vf_ws_ptr + ws_base_v + k_safe * block_inner, mask=active, other=0.0).to(dtype)
-                        zk = tl.load(
-                            z_ws_ptr + ws_base_z + k_safe * block_inner, mask=active, other=float("-inf")
-                        ).to(dtype)
+                        zk = tl.load(z_ws_ptr + ws_base_z + k_safe * block_inner, mask=active, other=float("-inf")).to(
+                            dtype
+                        )
                         denom = tl.where(active, (q - p).to(dtype), 1.0)
                         s_cand = (fq - fp) * inv_2s2_c / denom + 0.5 * (q + p).to(dtype)
                         need_pop = active & (k > 0) & (s_cand <= zk)
@@ -230,15 +230,13 @@ if has_triton:
                     idx_i64 = idx.to(tl.int64)
                     z_next = tl.where(
                         adv,
-                        tl.load(
-                            z_ws_ptr + ws_base_z + (idx_i64 + 1) * block_inner, mask=adv, other=float("inf")
-                        ).to(dtype),
+                        tl.load(z_ws_ptr + ws_base_z + (idx_i64 + 1) * block_inner, mask=adv, other=float("inf")).to(
+                            dtype
+                        ),
                         z_next,
                     )
                     v_cur = tl.where(
-                        adv,
-                        tl.load(v_ws_ptr + ws_base_v + idx_i64 * block_inner, mask=adv, other=0),
-                        v_cur,
+                        adv, tl.load(v_ws_ptr + ws_base_v + idx_i64 * block_inner, mask=adv, other=0), v_cur
                     )
                     vf_cur = tl.where(
                         adv,
@@ -380,27 +378,13 @@ def _triton_distance_transform_edt(
         if w <= _MAX_SCAN_W:
             block_w = triton.next_power_of_2(max(w, 1))
             _edt_1d_binary_scan_kernel[(n_rows,)](
-                mask,
-                buf_a,
-                n_rows,
-                w,
-                s_w,
-                block_w=block_w,
-                do_sqrt=do_sqrt_pass1,
-                out_fp64=out_fp64,
+                mask, buf_a, n_rows, w, s_w, block_w=block_w, do_sqrt=do_sqrt_pass1, out_fp64=out_fp64
             )
         else:
             block_rows = 64
             grid = (triton.cdiv(n_rows, block_rows),)
             _edt_1d_binary_loop_kernel[grid](
-                mask,
-                buf_a,
-                n_rows,
-                w,
-                s_w,
-                block_rows=block_rows,
-                do_sqrt=do_sqrt_pass1,
-                out_fp64=out_fp64,
+                mask, buf_a, n_rows, w, s_w, block_rows=block_rows, do_sqrt=do_sqrt_pass1, out_fp64=out_fp64
             )
 
         if spatial_ndim == 1:
