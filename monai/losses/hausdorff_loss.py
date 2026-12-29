@@ -24,7 +24,7 @@ from torch.nn.modules.loss import _Loss
 
 from monai.networks import one_hot
 from monai.transforms.utils import distance_transform_edt
-from monai.transforms.utils_triton_edt import has_triton, triton_distance_transform_edt
+from monai.transforms.utils_triton_edt import _triton_distance_transform_edt, has_triton
 from monai.utils import LossReduction
 
 
@@ -108,8 +108,8 @@ class HausdorffDTLoss(_Loss):
         if has_triton and img.is_cuda and img.ndim in (4, 5):
             orig_shape = img.shape
             flat_mask = (img > 0.5).reshape(-1, *orig_shape[2:])
-            fg_dist = triton_distance_transform_edt(flat_mask, all_ones_value="zero")
-            bg_dist = triton_distance_transform_edt(~flat_mask, all_ones_value="zero")
+            fg_dist = _triton_distance_transform_edt(flat_mask, all_ones_value="zero")
+            bg_dist = _triton_distance_transform_edt(~flat_mask, all_ones_value="zero")
             fg_dist.add_(bg_dist)
             return fg_dist.to(img.dtype).reshape(orig_shape)
 

@@ -250,6 +250,32 @@ class TestDistanceTransformEDT(unittest.TestCase):
         out_nc = distance_transform_edt(t_nc, sampling=sampling)
         assert_allclose(out_nc.cpu().numpy(), ref_nc, atol=1e-5, rtol=1e-5, type_test=False)
 
+    @skip_if_no_cuda
+    @unittest.skipUnless(has_triton, "Triton is required.")
+    @unittest.skipUnless(has_ndimage, "SciPy is required.")
+    def test_triton_numpy_scalar_and_zero_sampling(self):
+        rng = np.random.default_rng(7)
+        arr = (rng.random((1, 9, 11)) > 0.3).astype(np.float32)
+        t_in = torch.from_numpy(arr).cuda()
+
+        # NumPy floating-point and integer scalar sampling
+        for sp in (np.float32(0.7), np.float64(1.25), np.int64(2), np.int32(3)):
+            ref = ndimage.distance_transform_edt(arr[0], sampling=sp)[None]
+            out = distance_transform_edt(t_in, sampling=sp, float64_distances=True)
+            assert_allclose(out.cpu().numpy(), ref, atol=1e-12, rtol=1e-12, type_test=False)
+
+        # Zero-spacing inputs (all-zero, all-one, and mixed masks) must match SciPy
+        for mask_2d in (
+            np.zeros((1, 8, 10), dtype=np.float32),
+            np.ones((1, 8, 10), dtype=np.float32),
+            arr,
+        ):
+            t_mask = torch.from_numpy(mask_2d).cuda()
+            for sp in ([0.0, 1.0], [1.0, 0.0], [0.0, 0.0]):
+                ref = ndimage.distance_transform_edt(mask_2d[0], sampling=sp)[None]
+                out = distance_transform_edt(t_mask, sampling=sp, float64_distances=True)
+                assert_allclose(out.cpu().numpy(), ref, atol=1e-12, rtol=1e-12, type_test=False)
+
 
 if __name__ == "__main__":
     unittest.main()

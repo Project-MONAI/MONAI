@@ -2624,7 +2624,7 @@ def distance_transform_edt(
     distance_transform_edt_cucim, has_cucim = optional_import(
         "cucim.core.operations.morphology", name="distance_transform_edt"
     )
-    from monai.transforms.utils_triton_edt import has_triton, triton_distance_transform_edt
+    from monai.transforms.utils_triton_edt import _has_positive_sampling, _triton_distance_transform_edt, has_triton
 
     use_triton = (
         has_triton
@@ -2633,6 +2633,8 @@ def distance_transform_edt(
         and return_distances
         and not return_indices
         and block_params is None
+        and (img.ndim >= 3 and img.ndim <= 4)
+        and _has_positive_sampling(sampling, img.ndim - 1)
     )
     use_cp = (not use_triton) and has_cp and has_cucim and isinstance(img, torch.Tensor) and img.device.type == "cuda"
     if not return_distances and not return_indices:
@@ -2644,8 +2646,11 @@ def distance_transform_edt(
     distances_original, indices_original = distances, indices
     distances, indices = None, None
     if use_triton:
-        distances = triton_distance_transform_edt(
-            img, sampling=sampling, float64_distances=float64_distances, all_ones_value="scipy"
+        distances = _triton_distance_transform_edt(
+            img,
+            sampling=sampling,
+            float64_distances=float64_distances,
+            all_ones_value="scipy",
         )
         if distances_original is not None:
             if not isinstance(distances_original, torch.Tensor) or distances_original.device != img.device:
