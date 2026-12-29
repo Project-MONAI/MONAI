@@ -1830,8 +1830,11 @@ class NrrdReader(ImageReader):
     def _convert_f_to_c_order(self, header: dict) -> dict:
         """
         All header fields of a NRRD are specified in `F` (Fortran) order, even if the image was read as C-ordered array.
-        1D arrays of header['space origin'] and header['sizes'] become inverted, e.g, [1,2,3] -> [3,2,1]
-        The 2D Array for header['space directions'] is transposed: [[1,0,0],[0,2,0],[0,0,3]] -> [[3,0,0],[0,2,0],[0,0,1]]
+        Reading in `C` order reverses the order of the array axes, so header fields indexed by array axis are
+        reversed to match: header['sizes'] and the rows of header['space directions'], e.g.
+        [[1,0,0],[0,2,0],[0,0,3]] -> [[0,0,3],[0,2,0],[1,0,0]].
+        The components within each space direction vector are world coordinates rather than array indices, so
+        they keep their order, and header['space origin'] is a point in world space and is left unchanged.
         For more details refer to: https://pynrrd.readthedocs.io/en/latest/user-guide.html#index-ordering
 
         Args:
@@ -1839,7 +1842,6 @@ class NrrdReader(ImageReader):
 
         """
 
-        header["space directions"] = np.rot90(np.flip(header["space directions"], 0))
-        header["space origin"] = header["space origin"][::-1]
+        header["space directions"] = np.flip(header["space directions"], 0)
         header["sizes"] = header["sizes"][::-1]
         return header

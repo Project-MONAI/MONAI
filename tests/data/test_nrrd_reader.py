@@ -127,6 +127,27 @@ class TestNrrdReader(unittest.TestCase):
         self.assertEqual(image_array.dtype, dtype)
         self.assertTupleEqual(image_array.shape, expected_shape[::-1])
         self.assertTupleEqual(image_array.shape, tuple(image_header["spatial_shape"]))
+        np.testing.assert_allclose(
+            image_header["affine"],
+            np.array([[0.0, 0.0, -0.7, -1.0], [-0.9, 0.0, 0.0, -5.0], [0.0, -0.8, 0.0, 20.0], [0.0, 0.0, 0.0, 1.0]]),
+        )
+
+    @parameterized.expand([TEST_CASE_8])
+    def test_index_order_c_matches_f_geometry(self, data_shape, filename, expected_shape, dtype, reference_header):
+        """A voxel maps to the same world point whichever index order it was read with."""
+        test_image = np.random.rand(*data_shape).astype(dtype)
+        with tempfile.TemporaryDirectory() as tempdir:
+            filename = os.path.join(tempdir, filename)
+            nrrd.write(filename, test_image.astype(dtype), header=reference_header)
+            affine_f = NrrdReader().get_data(NrrdReader().read(filename))[1]["affine"]
+            reader_c = NrrdReader(index_order="C")
+            affine_c = reader_c.get_data(reader_c.read(filename))[1]["affine"]
+        # F index (i, j, k) addresses the same sample as C index (k, j, i)
+        for index_f in np.ndindex(*reference_header["sizes"][:3]):
+            index_c = tuple(reversed(index_f))
+            world_f = affine_f @ np.array([*index_f, 1.0])
+            world_c = affine_c @ np.array([*index_c, 1.0])
+            np.testing.assert_allclose(world_f, world_c, atol=1e-6, err_msg=f"index {index_f}")
 
 
 if __name__ == "__main__":
