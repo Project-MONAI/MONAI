@@ -314,6 +314,70 @@ class TestGeneralizedWassersteinDiceLoss(unittest.TestCase):
 
         test_script_save(loss, pred_very_good, target)
 
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA required for Triton parity test")
+    def test_cuda_triton_parity(self):
+        """Verify CUDA fused Triton path matches pure-PyTorch reference in forward and backward."""
+        import monai.losses.dice as dice_mod
+
+        if not dice_mod._has_triton_wdice:
+            self.skipTest("Triton is not installed")
+
+        torch.manual_seed(0)
+        configs = [
+            # (B, C, spatial, weighting_mode, reduction, dtype, target_dtype)
+            (2, 3, (16, 16), "default", "mean", torch.float32, torch.int64),
+            (2, 3, (16, 16), "GDL", "mean", torch.float32, torch.int64),
+            (2, 4, (8, 8, 8), "default", "sum", torch.float32, torch.int32),
+            (2, 4, (8, 8, 8), "GDL", "none", torch.float32, torch.uint8),
+            (2, 14, (8, 8, 8), "GDL", "mean", torch.float32, torch.int64),
+            (1, 24, (6, 6, 6), "default", "mean", torch.float32, torch.int64),
+            (1, 24, (6, 6, 6), "GDL", "mean", torch.float32, torch.int64),
+            (2, 4, (8, 8, 8), "default", "mean", torch.float64, torch.int64),
+            (2, 4, (8, 8, 8), "GDL", "mean", torch.float64, torch.int64),
+            (1, 24, (6, 6, 6), "GDL", "mean", torch.float64, torch.int64),
+            (2, 4, (8, 8, 8), "default", "mean", torch.float16, torch.int64),
+            (2, 4, (8, 8, 8), "GDL", "mean", torch.bfloat16, torch.int64),
+        ]
+
+        for b, c, spatial, w_mode, red, dtype, tgt_dtype in configs:
+            dist_m = np.ones((c, c), dtype=np.float32)
+            np.fill_diagonal(dist_m, 0.0)
+            for i in range(1, c):
+                for j in range(1, c):
+                    if i != j:
+                        dist_m[i, j] = 0.25 + 0.5 * (abs(i - j) / max(1, c - 1))
+
+            loss_fn = GeneralizedWassersteinDiceLoss(dist_matrix=dist_m, weighting_mode=w_mode, reduction=red)
+            x_base = torch.randn((b, c, *spatial), device="cuda", dtype=dtype)
+            y = torch.randint(0, c, (b, *spatial), device="cuda", dtype=torch.long).to(tgt_dtype)
+
+            x_ref = x_base.detach().clone().requires_grad_(True)
+            orig_flag = dice_mod._has_triton_wdice
+            dice_mod._has_triton_wdice = False
+            try:
+                l_ref = loss_fn(x_ref, y)
+                (l_ref.sum() if red == "none" else l_ref).backward()
+            finally:
+                dice_mod._has_triton_wdice = orig_flag
+
+            x_tri = x_base.detach().clone().requires_grad_(True)
+            l_tri = loss_fn(x_tri, y)
+            (l_tri.sum() if red == "none" else l_tri).backward()
+
+            self.assertEqual(l_tri.dtype, l_ref.dtype)
+            self.assertEqual(x_tri.grad.dtype, x_ref.grad.dtype)
+            tol = 1e-12 if dtype == torch.float64 else (1e-5 if dtype == torch.float32 else 5e-3)
+            self.assertLessEqual(
+                float((l_tri.double() - l_ref.double()).abs().max().item()),
+                tol,
+                msg=f"Forward mismatch for C={c}, mode={w_mode}, red={red}, dtype={dtype}",
+            )
+            self.assertLessEqual(
+                float((x_tri.grad.double() - x_ref.grad.double()).abs().max().item()),
+                tol,
+                msg=f"Backward mismatch for C={c}, mode={w_mode}, red={red}, dtype={dtype}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

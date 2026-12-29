@@ -22,6 +22,8 @@ from torch.nn.modules.loss import _Loss
 
 from monai.losses.focal_loss import FocalLoss
 from monai.losses.spatial_mask import MaskedLoss
+from monai.losses.triton_wdice import has_triton as _has_triton_wdice
+from monai.losses.triton_wdice import triton_generalized_wasserstein_dice_loss
 from monai.losses.utils import compute_tp_fp_fn, mask_loss_inputs
 from monai.metrics.utils import create_ignore_mask
 from monai.networks import one_hot
@@ -574,6 +576,44 @@ class GeneralizedWassersteinDiceLoss(_Loss):
         self.smooth_nr = float(smooth_nr)
         self.smooth_dr = float(smooth_dr)
 
+    @torch.jit.unused
+    def _try_forward_triton(self, input: torch.Tensor, target: torch.Tensor) -> torch.Tensor | None:
+        if (
+            _has_triton_wdice
+            and input.is_cuda
+            and target.is_cuda
+            and input.numel() > 0
+            and input.dim() >= 2
+            and target.dim() >= 1
+            and input.size(0) == target.size(0)
+            and input.size(1) == self.num_classes
+            and target.numel() * self.num_classes == input.numel()
+            and isinstance(self.m, torch.Tensor)
+            and not self.m.requires_grad
+            and input.dtype in (torch.float16, torch.bfloat16, torch.float32, torch.float64)
+            and target.dtype in (torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64)
+        ):
+            acc_dtype = torch.float64 if input.dtype == torch.float64 else torch.float32
+            cache_key = (self.m.data_ptr(), self.m._version, input.device, acc_dtype)
+            cache = getattr(self, "_triton_m_cache", None)
+            if cache is not None and cache[0] == cache_key:
+                dist_m = cache[1]
+            else:
+                dist_m = self.m.to(device=input.device, dtype=acc_dtype, non_blocking=True).contiguous()
+                self._triton_m_cache = (cache_key, dist_m)
+            out_dtype = torch.promote_types(torch.promote_types(input.dtype, self.m.dtype), torch.float32)
+            return triton_generalized_wasserstein_dice_loss(
+                input=input,
+                target=target,
+                dist_matrix=dist_m,
+                weighting_mode=self.alpha_mode,
+                reduction=self.reduction,
+                smooth_nr=self.smooth_nr,
+                smooth_dr=self.smooth_dr,
+                out_dtype=out_dtype,
+            )
+        return None
+
     def forward(self, input: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
         """
         Args:
@@ -581,6 +621,11 @@ class GeneralizedWassersteinDiceLoss(_Loss):
             target: the shape should be BNH[WD].
 
         """
+        if not torch.jit.is_scripting():
+            triton_out = self._try_forward_triton(input, target)
+            if triton_out is not None:
+                return triton_out
+
         # Aggregate spatial dimensions
         flat_input = input.reshape(input.size(0), input.size(1), -1)
         flat_target = target.reshape(target.size(0), -1).long()
