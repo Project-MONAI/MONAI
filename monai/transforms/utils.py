@@ -2584,8 +2584,9 @@ def distance_transform_edt(
     float64_distances: bool = False,
 ) -> None | NdarrayOrTensor | tuple[NdarrayOrTensor, NdarrayOrTensor]:
     """
-    Euclidean distance transform, either GPU based with CuPy / cuCIM or CPU based with scipy.
-    To use the GPU implementation, make sure cuCIM is available and that the data is a `torch.tensor` on a GPU device.
+    Euclidean distance transform, GPU-native via Triton (when ``triton`` is available and computing distances without
+    ``return_indices`` or ``block_params``), GPU-based via CuPy / cuCIM, or CPU-based via SciPy.
+    To use a GPU implementation, pass a ``torch.Tensor`` on a CUDA device.
 
     Note that the results of the libraries can differ, so stick to one if possible.
     For details, check out the `SciPy`_ and `cuCIM`_ documentation.
@@ -2620,10 +2621,22 @@ def distance_transform_edt(
             Returned only when `return_indices` is True and `indices` is not supplied. dtype np.float64.
 
     """
-    distance_transform_edt, has_cucim = optional_import(
+    distance_transform_edt_cucim, has_cucim = optional_import(
         "cucim.core.operations.morphology", name="distance_transform_edt"
     )
-    use_cp = has_cp and has_cucim and isinstance(img, torch.Tensor) and img.device.type == "cuda"
+    from monai.transforms.utils_triton_edt import _has_positive_sampling, _triton_distance_transform_edt, has_triton
+
+    use_triton = (
+        has_triton
+        and isinstance(img, torch.Tensor)
+        and img.device.type == "cuda"
+        and return_distances
+        and not return_indices
+        and block_params is None
+        and (img.ndim >= 3 and img.ndim <= 4)
+        and _has_positive_sampling(sampling, img.ndim - 1)
+    )
+    use_cp = (not use_triton) and has_cp and has_cucim and isinstance(img, torch.Tensor) and img.device.type == "cuda"
     if not return_distances and not return_indices:
         raise RuntimeError("Neither return_distances nor return_indices True")
 
@@ -2632,7 +2645,15 @@ def distance_transform_edt(
 
     distances_original, indices_original = distances, indices
     distances, indices = None, None
-    if use_cp:
+    if use_triton:
+        distances = _triton_distance_transform_edt(
+            img, sampling=sampling, float64_distances=float64_distances, all_ones_value="scipy"
+        )
+        if distances_original is not None:
+            if not isinstance(distances_original, torch.Tensor) or distances_original.device != img.device:
+                raise TypeError("distances must be a torch.Tensor on the same device as img")
+            distances_original.copy_(distances)
+    elif use_cp:
         distances_, indices_ = None, None
         if return_distances:
             dtype = torch.float64 if float64_distances else torch.float32
@@ -2656,7 +2677,7 @@ def distance_transform_edt(
             indices_ = convert_to_cupy(indices)
         img_ = convert_to_cupy(img)
         for channel_idx in range(img_.shape[0]):
-            distance_transform_edt(
+            distance_transform_edt_cucim(
                 img_[channel_idx],
                 sampling=sampling,
                 return_distances=return_distances,

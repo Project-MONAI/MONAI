@@ -24,6 +24,7 @@ from torch.nn.modules.loss import _Loss
 
 from monai.networks import one_hot
 from monai.transforms.utils import distance_transform_edt
+from monai.transforms.utils_triton_edt import _triton_distance_transform_edt, has_triton
 from monai.utils import LossReduction
 
 
@@ -99,25 +100,34 @@ class HausdorffDTLoss(_Loss):
         """Generate distance transform.
 
         Args:
-            img (np.ndarray): input mask as NCHWD or NCHW.
+            img (torch.Tensor): input mask as NCHWD or NCHW.
 
         Returns:
-            np.ndarray: Distance field.
+            torch.Tensor: Distance field.
         """
+        if has_triton and img.is_cuda and img.ndim in (4, 5):
+            orig_shape = img.shape
+            flat_mask = (img > 0.5).reshape(-1, *orig_shape[2:])
+            fg_dist = _triton_distance_transform_edt(flat_mask, all_ones_value="zero")
+            bg_dist = _triton_distance_transform_edt(~flat_mask, all_ones_value="zero")
+            fg_dist.add_(bg_dist)
+            return fg_dist.to(img.dtype).reshape(orig_shape)
+
         field = torch.zeros_like(img)
 
         for batch_idx in range(len(img)):
-            fg_mask = img[batch_idx] > 0.5
+            for ch_idx in range(img.shape[1]):
+                fg_mask = img[batch_idx, ch_idx : ch_idx + 1] > 0.5
 
-            # For cases where the mask is entirely background or entirely foreground
-            # the distance transform is not well defined for all 1s,
-            # which always would happen on either foreground or background, so skip
-            if fg_mask.any() and not fg_mask.all():
-                fg_dist: torch.Tensor = distance_transform_edt(fg_mask)  # type: ignore
-                bg_mask = ~fg_mask
-                bg_dist: torch.Tensor = distance_transform_edt(bg_mask)  # type: ignore
+                # For cases where the mask is entirely background or entirely foreground
+                # the distance transform is not well defined for all 1s,
+                # which always would happen on either foreground or background, so skip
+                if fg_mask.any() and not fg_mask.all():
+                    fg_dist_c: torch.Tensor = distance_transform_edt(fg_mask)  # type: ignore
+                    bg_mask = ~fg_mask
+                    bg_dist_c: torch.Tensor = distance_transform_edt(bg_mask)  # type: ignore
 
-                field[batch_idx] = fg_dist + bg_dist
+                    field[batch_idx, ch_idx : ch_idx + 1] = fg_dist_c + bg_dist_c
 
         return field
 
@@ -179,23 +189,18 @@ class HausdorffDTLoss(_Loss):
             raise AssertionError(f"ground truth has different shape ({target.shape}) from input ({input.shape})")
 
         device = input.device
-        all_f = []
-        for i in range(input.shape[1]):
-            ch_input = input[:, [i]]
-            ch_target = target[:, [i]]
-            pred_dt = self.distance_field(ch_input.detach()).float()
-            target_dt = self.distance_field(ch_target.detach()).float()
+        pred_dt = self.distance_field(input.detach()).float()
+        target_dt = self.distance_field(target.detach()).float()
 
-            pred_error = (ch_input - ch_target) ** 2
-            distance = pred_dt**self.alpha + target_dt**self.alpha
+        pred_error = (input - target) ** 2
+        distance = pred_dt**self.alpha + target_dt**self.alpha
 
-            running_f = pred_error * distance.to(device)
-            reduce_axis: list[int] = torch.arange(2, len(input.shape)).tolist()
-            if self.batch:
-                # reducing spatial dimensions and batch
-                reduce_axis = [0] + reduce_axis
-            all_f.append(running_f.mean(dim=reduce_axis, keepdim=True))
-        f = torch.cat(all_f, dim=1)
+        running_f = pred_error * distance.to(device)
+        reduce_axis: list[int] = list(range(2, input.ndim))
+        if self.batch:
+            # reducing spatial dimensions and batch
+            reduce_axis = [0] + reduce_axis
+        f = running_f.mean(dim=reduce_axis, keepdim=True)
         if self.reduction == LossReduction.MEAN.value:
             f = torch.mean(f)  # the batch and channel average
         elif self.reduction == LossReduction.SUM.value:
@@ -203,7 +208,7 @@ class HausdorffDTLoss(_Loss):
         elif self.reduction == LossReduction.NONE.value:
             # If we are not computing voxelwise loss components at least make sure a none reduction maintains a
             # broadcastable shape
-            broadcast_shape = list(f.shape[0:2]) + [1] * (len(ch_input.shape) - 2)
+            broadcast_shape = list(f.shape[0:2]) + [1] * (input.ndim - 2)
             f = f.view(broadcast_shape)
         else:
             raise ValueError(f'Unsupported reduction: {self.reduction}, available options are ["mean", "sum", "none"].')
