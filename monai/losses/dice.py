@@ -22,8 +22,8 @@ from torch.nn.modules.loss import _Loss
 
 from monai.losses.focal_loss import FocalLoss
 from monai.losses.spatial_mask import MaskedLoss
+from monai.losses.triton_wdice import _triton_generalized_wasserstein_dice_loss
 from monai.losses.triton_wdice import has_triton as _has_triton_wdice
-from monai.losses.triton_wdice import triton_generalized_wasserstein_dice_loss
 from monai.losses.utils import compute_tp_fp_fn, mask_loss_inputs
 from monai.metrics.utils import create_ignore_mask
 from monai.networks import one_hot
@@ -568,7 +568,7 @@ class GeneralizedWassersteinDiceLoss(_Loss):
 
         self.m = dist_matrix
         if isinstance(self.m, np.ndarray):
-            self.m = torch.from_numpy(self.m)
+            self.m = torch.from_numpy(self.m.copy())
         if torch.max(self.m) != 1:
             self.m = self.m / torch.max(self.m)
         self.alpha_mode = weighting_mode
@@ -578,6 +578,16 @@ class GeneralizedWassersteinDiceLoss(_Loss):
 
     @torch.jit.unused
     def _try_forward_triton(self, input: torch.Tensor, target: torch.Tensor) -> torch.Tensor | None:
+        """Attempt to run the fused Triton CUDA forward pass if all eligibility checks hold.
+
+        Args:
+            input: Logit tensor of shape ``(B, C, *spatial)``.
+            target: Integer label tensor of shape ``(B, *spatial)`` or ``(B, 1, *spatial)``.
+
+        Returns:
+            Computed loss tensor if the Triton path is eligible, or ``None`` to fall back to
+            the pure-PyTorch implementation.
+        """
         if (
             _has_triton_wdice
             and input.is_cuda
@@ -593,16 +603,22 @@ class GeneralizedWassersteinDiceLoss(_Loss):
             and input.dtype in (torch.float16, torch.bfloat16, torch.float32, torch.float64)
             and target.dtype in (torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64)
         ):
-            acc_dtype = torch.float64 if input.dtype == torch.float64 else torch.float32
-            cache_key = (self.m.data_ptr(), self.m._version, input.device, acc_dtype)
+            use_fp64 = input.dtype == torch.float64 or self.m.dtype == torch.float64
+            acc_dtype = torch.float64 if use_fp64 else torch.float32
+            cache_key = None if self.m.is_inference() else (self.m.data_ptr(), self.m._version, input.device, acc_dtype)
             cache = getattr(self, "_triton_m_cache", None)
-            if cache is not None and cache[0] == cache_key:
-                dist_m = cache[1]
+            if cache_key is not None and cache is not None and cache[0] == cache_key:
+                dist_m, ready_event = cache[1], cache[2]
+                torch.cuda.current_stream(input.device).wait_event(ready_event)
             else:
-                dist_m = self.m.to(device=input.device, dtype=acc_dtype, non_blocking=True).contiguous()
-                self._triton_m_cache = (cache_key, dist_m)
+                with torch.cuda.device(input.device):
+                    dist_m = self.m.to(device=input.device, dtype=acc_dtype, non_blocking=True).contiguous()
+                    if cache_key is not None:
+                        ready_event = torch.cuda.Event()
+                        ready_event.record(torch.cuda.current_stream(input.device))
+                        self._triton_m_cache = (cache_key, dist_m, ready_event)
             out_dtype = torch.promote_types(torch.promote_types(input.dtype, self.m.dtype), torch.float32)
-            return triton_generalized_wasserstein_dice_loss(
+            return _triton_generalized_wasserstein_dice_loss(
                 input=input,
                 target=target,
                 dist_matrix=dist_m,
