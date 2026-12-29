@@ -2645,10 +2645,7 @@ def distance_transform_edt(
     distances, indices = None, None
     if use_triton:
         distances = triton_distance_transform_edt(
-            img,
-            sampling=sampling,
-            float64_distances=float64_distances,
-            all_ones_value="scipy",
+            img, sampling=sampling, float64_distances=float64_distances, all_ones_value="scipy"
         )
         if distances_original is not None:
             if not isinstance(distances_original, torch.Tensor) or distances_original.device != img.device:
