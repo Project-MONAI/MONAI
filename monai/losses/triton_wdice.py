@@ -82,9 +82,7 @@ if has_triton:
 
             y = tl.load(target_ptr + b_tgt_base + n_offs, mask=n_mask, other=0).to(tl.int32)
             x = tl.load(
-                input_ptr + b_in_base + c_offs[:, None] * N + n_offs[None, :],
-                mask=cn_mask,
-                other=-float("inf"),
+                input_ptr + b_in_base + c_offs[:, None] * N + n_offs[None, :], mask=cn_mask, other=-float("inf")
             ).to(ACC_DTYPE)
 
             m_val = tl.max(x, axis=0)
@@ -93,11 +91,7 @@ if has_triton:
             sum_exp = tl.sum(exp_x, axis=0)
             sum_exp = tl.where(n_mask, sum_exp, 1.0)
 
-            m_yc = tl.load(
-                dist_ptr + y[None, :] * C + c_offs[:, None],
-                mask=cn_mask,
-                other=0.0,
-            ).to(ACC_DTYPE)
+            m_yc = tl.load(dist_ptr + y[None, :] * C + c_offs[:, None], mask=cn_mask, other=0.0).to(ACC_DTYPE)
             d = tl.sum(m_yc * exp_x, axis=0) / sum_exp
 
             if IS_GDL:
@@ -149,9 +143,7 @@ if has_triton:
         g = tl.load(gamma_ptr + b * C + y, mask=n_mask, other=0.0).to(ACC_DTYPE)
 
         x = tl.load(
-            input_ptr + b_in_base + c_offs[:, None] * N + n_offs[None, :],
-            mask=cn_mask,
-            other=-float("inf"),
+            input_ptr + b_in_base + c_offs[:, None] * N + n_offs[None, :], mask=cn_mask, other=-float("inf")
         ).to(ACC_DTYPE)
 
         m_val = tl.max(x, axis=0)
@@ -161,11 +153,7 @@ if has_triton:
         sum_exp = tl.where(n_mask, sum_exp, 1.0)
         p = exp_x / sum_exp[None, :]
 
-        m_yc = tl.load(
-            dist_ptr + y[None, :] * C + c_offs[:, None],
-            mask=cn_mask,
-            other=0.0,
-        ).to(ACC_DTYPE)
+        m_yc = tl.load(dist_ptr + y[None, :] * C + c_offs[:, None], mask=cn_mask, other=0.0).to(ACC_DTYPE)
         d = tl.sum(m_yc * p, axis=0)
 
         grad = g[None, :] * p * (m_yc - d[None, :])
@@ -249,15 +237,7 @@ if has_triton:
 
     @triton.jit
     def _wdice_bwd_stream_kernel(
-        input_ptr,
-        target_ptr,
-        dist_ptr,
-        gamma_ptr,
-        grad_ptr,
-        C,
-        N,
-        BLOCK_N: tl.constexpr,
-        USE_FP64: tl.constexpr,
+        input_ptr, target_ptr, dist_ptr, gamma_ptr, grad_ptr, C, N, BLOCK_N: tl.constexpr, USE_FP64: tl.constexpr
     ):
         """Fused streaming backward pass for arbitrary C > 16 with O(1) register pressure."""
         b = tl.program_id(0)
@@ -296,11 +276,7 @@ if has_triton:
             p_c = _exp_val(x_c - m_val, USE_FP64) * inv_l
             m_yc = tl.load(dist_ptr + y * C + c, mask=n_mask, other=0.0).to(ACC_DTYPE)
             grad_c = g * p_c * (m_yc - d)
-            tl.store(
-                grad_ptr + b_in_base + c * N + n_offs,
-                grad_c.to(grad_ptr.dtype.element_ty),
-                mask=n_mask,
-            )
+            tl.store(grad_ptr + b_in_base + c * N + n_offs, grad_c.to(grad_ptr.dtype.element_ty), mask=n_mask)
 
 
 class _TritonWassersteinDiceLossFn(torch.autograd.Function):
