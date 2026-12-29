@@ -11,12 +11,14 @@
 
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
 
 from monai.config.type_definitions import DtypeLike, NdarrayOrTensor
+from monai.data.meta_tensor import MetaTensor
 from monai.transforms.croppad.array import SpatialPad
 from monai.transforms.utils import rescale_array
 from monai.transforms.utils_pytorch_numpy_unification import repeat
@@ -29,6 +31,149 @@ else:
     plt, _ = optional_import("matplotlib", name="pyplot")
 
 __all__ = ["matshow3d", "blend_images"]
+
+
+def _extract_metatensor_pixdim(volume: Any) -> np.ndarray | None:
+    """Extract a consistent 1D `pixdim` vector from a `MetaTensor` or sequence of `MetaTensor`s.
+
+    Spacing is computed as the L2 norm of each spatial column across all spatial world-coordinate
+    rows of the affine (preserving full column lengths for 2D oblique slices embedded in 3D) and
+    without zero suppression so degenerate zero-spacing axes are detected rather than replaced by `1.0`.
+
+    Args:
+        volume: input volume passed to `matshow3d`, expected to be a `MetaTensor` (single or batched)
+            or a non-empty sequence of `MetaTensor`s with matching spatial spacing.
+
+    Returns:
+        A 1D `np.float64` spacing array when all inputs are `MetaTensor`s with valid affines and
+        matching `pixdim`, or `None` (after emitting a `UserWarning`) if `volume` is not a `MetaTensor`
+        (or sequence of `MetaTensor`s), is empty, has an invalid affine, or contains differing
+        `pixdim` values across items.
+    """
+    items: list[MetaTensor]
+    if isinstance(volume, MetaTensor):
+        items = [volume]
+    elif isinstance(volume, (list, tuple)) and volume and all(isinstance(v, MetaTensor) for v in volume):
+        items = list(volume)
+    else:
+        warnings.warn("aspect='pixdim' requires MetaTensor input(s); falling back to equal aspect ratio.")
+        return None
+
+    pixdims: list[np.ndarray] = []
+    for v in items:
+        raw_affine = v.affine
+        if raw_affine is None:
+            warnings.warn("MetaTensor affine is missing; falling back to equal aspect ratio.")
+            return None
+        if isinstance(raw_affine, torch.Tensor):
+            if raw_affine.is_complex() or raw_affine.dtype == torch.bool:
+                warnings.warn("MetaTensor affine must be real numeric; falling back to equal aspect ratio.")
+                return None
+            try:
+                raw_affine_f64 = raw_affine.detach().to(device="cpu", dtype=torch.float64).numpy()
+            except (TypeError, ValueError, RuntimeError, OverflowError):
+                warnings.warn("MetaTensor affine is not numeric; falling back to equal aspect ratio.")
+                return None
+        else:
+            try:
+                raw_affine_np = np.asarray(convert_data_type(raw_affine, output_type=np.ndarray, wrap_sequence=True)[0])
+            except (TypeError, ValueError, OverflowError):
+                warnings.warn("MetaTensor affine is not numeric; falling back to equal aspect ratio.")
+                return None
+            if not (np.issubdtype(raw_affine_np.dtype, np.floating) or np.issubdtype(raw_affine_np.dtype, np.integer)):
+                warnings.warn("MetaTensor affine must be real numeric; falling back to equal aspect ratio.")
+                return None
+            try:
+                raw_affine_f64 = raw_affine_np.astype(np.float64, copy=False)
+            except (TypeError, ValueError, OverflowError):
+                warnings.warn("MetaTensor affine is not numeric; falling back to equal aspect ratio.")
+                return None
+
+        affines = list(raw_affine_f64) if (v.is_batch and raw_affine_f64.ndim == 3) else [raw_affine_f64]
+        for affine_np in affines:
+            if affine_np.ndim != 2 or affine_np.shape[0] != affine_np.shape[1]:
+                warnings.warn("MetaTensor affine must be a 2D square matrix; falling back to equal aspect ratio.")
+                return None
+            affine_rank = affine_np.shape[-1] - 1
+            if v.spatial_ndim < 1 or affine_rank < v.spatial_ndim:
+                warnings.warn(
+                    "MetaTensor affine rank is incompatible with spatial_ndim; falling back to equal aspect ratio."
+                )
+                return None
+            pixdims.append(np.linalg.norm(affine_np[:affine_rank, : v.spatial_ndim], axis=0))
+
+    if not pixdims:
+        warnings.warn("Could not extract pixdim from empty MetaTensor input; falling back to equal aspect ratio.")
+        return None
+
+    first = pixdims[0]
+    if any(p.shape != first.shape or not np.allclose(p, first, rtol=1e-5, atol=0.0) for p in pixdims[1:]):
+        warnings.warn("MetaTensor inputs have differing pixdim values; falling back to equal aspect ratio.")
+        return None
+    return first
+
+
+def _compute_aspect_from_pixdim(pixdim: np.ndarray, ndim: int, frame_dim: int, channel_dim: int | None) -> float | None:
+    """Compute matplotlib `aspect` (`y_spacing / x_spacing`) for the displayed 2D slice plane.
+
+    Maps `pixdim` to the trailing `len(pixdim)` axes of the pre-`moveaxis` volume (matching
+    `matshow3d`'s `HWD`/`CHWD`/`BCHWD` layout convention) and tracks the axis permutation
+    performed by `np.moveaxis`.
+
+    Args:
+        pixdim: 1D array of spatial voxel spacings for the trailing spatial axes of the volume.
+        ndim: number of dimensions of the array immediately before reshaping into 2D frames.
+        frame_dim: axis index selected as the frame dimension in `matshow3d`.
+        channel_dim: optional channel axis index passed to `matshow3d` (`None`, `0`, or `1`).
+
+    Returns:
+        Positive finite `float(spacing_y / spacing_x)` for the displayed slice plane, or `None` when
+        `frame_dim`/destination indices are out of bounds or (after emitting a `UserWarning`) when
+        `pixdim` dimensions do not match `ndim`, `channel_dim` overlaps a spatial axis, a displayed
+        axis is non-spatial, spacing values are non-positive or non-finite, or the resulting aspect
+        ratio overflows or underflows.
+    """
+    if pixdim.ndim != 1 or pixdim.size == 0 or len(pixdim) > ndim:
+        warnings.warn("MetaTensor pixdim does not match volume dimensions; falling back to equal aspect ratio.")
+        return None
+
+    spatial_start = ndim - len(pixdim)
+    if channel_dim is not None and channel_dim >= spatial_start:
+        warnings.warn(
+            "Cannot compute aspect='pixdim' when channel_dim overlaps a spatial axis; "
+            "falling back to equal aspect ratio."
+        )
+        return None
+
+    axis_spacings: list[float | None] = [None] * spatial_start + [float(s) for s in pixdim]
+
+    dest = -4 if channel_dim is not None else -3
+    src = frame_dim if frame_dim >= 0 else ndim + frame_dim
+    dst = dest if dest >= 0 else ndim + dest
+    if not (0 <= src < ndim and 0 <= dst < ndim):
+        return None
+
+    axis_spacings.insert(dst, axis_spacings.pop(src))
+    spacing_y, spacing_x = axis_spacings[-2], axis_spacings[-1]
+    if spacing_y is None or spacing_x is None:
+        warnings.warn(
+            "Cannot compute aspect='pixdim' when a displayed axis is non-spatial; falling back to equal aspect ratio."
+        )
+        return None
+    if not (np.isfinite(spacing_y) and np.isfinite(spacing_x) and spacing_y > 0 and spacing_x > 0):
+        warnings.warn(
+            f"Non-positive or non-finite MetaTensor pixdim ({spacing_y}, {spacing_x}); "
+            "falling back to equal aspect ratio."
+        )
+        return None
+    aspect = float(spacing_y / spacing_x)
+    if not (np.isfinite(aspect) and aspect > 0):
+        warnings.warn(
+            f"Computed aspect ratio ({aspect}) from MetaTensor pixdim ({spacing_y}, {spacing_x}) "
+            "is not positive and finite; falling back to equal aspect ratio."
+        )
+        return None
+    return aspect
 
 
 def matshow3d(
@@ -47,6 +192,7 @@ def matshow3d(
     fill_value: Any = np.nan,
     margin: int = 1,
     dtype: DtypeLike = np.float32,
+    aspect: str | float | None = "equal",
     **kwargs: Any,
 ) -> tuple[Any, np.ndarray]:
     """
@@ -75,6 +221,14 @@ def matshow3d(
         fill_value: value to use for the empty part of the grid.
         margin: margin to use for the grid.
         dtype: data type of the output stacked frames.
+        aspect: aspect ratio for matplotlib `matshow`/`imshow` (e.g., `"equal"`, `"auto"`, a positive float,
+            `None`, or `"pixdim"`). Defaults to `"equal"` (matching matplotlib `matshow`). When `"pixdim"` and
+            `volume` is a `MetaTensor` (or sequence of `MetaTensor`s with matching spacing), the aspect ratio is
+            computed as `y_spacing / x_spacing` for the displayed slice plane from the affine column norms,
+            assuming `matshow3d`'s trailing spatial-axis layout (`HWD`, `CHWD`, `BCHWD`, `HW`, `CHW`, or a
+            sequence of channel-first `MetaTensor`s). Emits a `UserWarning` and falls back to `"equal"` when
+            spacing cannot be determined or a displayed axis is non-spatial. Passing `None` forwards `None` to
+            matplotlib so it resolves via `rcParams["image.aspect"]`.
         kwargs: additional keyword arguments to matplotlib `matshow` and `imshow`.
 
     See Also:
@@ -116,10 +270,20 @@ def matshow3d(
 
     if channel_dim is not None:  # move the expected dim to construct frames with `B` dim
         vol = np.moveaxis(vol, frame_dim, -4)  # type: ignore
+        vol_ndim = vol.ndim
         vol = vol.reshape((-1, vol.shape[-3], vol.shape[-2], vol.shape[-1]))  # type: ignore[assignment]
     else:
         vol = np.moveaxis(vol, frame_dim, -3)  # type: ignore
+        vol_ndim = vol.ndim
         vol = vol.reshape((-1, vol.shape[-2], vol.shape[-1]))  # type: ignore[assignment]
+
+    resolved_aspect: str | float | None = aspect
+    if aspect == "pixdim":
+        pixdim = _extract_metatensor_pixdim(volume)
+        computed_aspect = (
+            _compute_aspect_from_pixdim(pixdim, vol_ndim, frame_dim, channel_dim) if pixdim is not None else None
+        )
+        resolved_aspect = computed_aspect if computed_aspect is not None else "equal"
     vmin = np.nanmin(vol) if vmin is None else vmin
     vmax = np.nanmax(vol) if vmax is None else vmax
 
@@ -149,7 +313,7 @@ def matshow3d(
         if not fig.axes:
             fig.add_subplot(111)
         ax = fig.axes[0]
-    ax.matshow(im, vmin=vmin, vmax=vmax, interpolation=interpolation, **kwargs)
+    ax.matshow(im, vmin=vmin, vmax=vmax, interpolation=interpolation, aspect=resolved_aspect, **kwargs)
     ax.axis("off")
 
     if title is not None:
