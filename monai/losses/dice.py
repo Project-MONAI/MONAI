@@ -212,9 +212,9 @@ class DiceLoss(_Loss):
 
         if mask is not None:
             # the loss is 0, for any smoothing values, where every voxel is ignored
-            labelled = mask.sum(dim=reduce_axis) > 0
-            numerator = torch.where(labelled, numerator, torch.ones_like(numerator))
-            denominator = torch.where(labelled, denominator, torch.ones_like(denominator))
+            labeled = mask.sum(dim=reduce_axis) > 0
+            numerator = torch.where(labeled, numerator, torch.ones_like(numerator))
+            denominator = torch.where(labeled, denominator, torch.ones_like(denominator))
 
         f: torch.Tensor = 1 - numerator / denominator
 
@@ -840,9 +840,10 @@ class DiceCELoss(_Loss):
             loss: voxelwise loss.
             mask: mask with the same shape as `loss`, 0 for ignored voxels.
 
+        Returns:
+            Sum or mean of the loss over the voxels that are not ignored, depending on the reduction.
+
         """
-        if loss.dtype == torch.float16 or loss.dtype == torch.bfloat16:
-            loss = loss.float()  # the sums below overflow or are rounded in half precision
         mask = mask.to(loss)
         loss = (loss * mask).sum()
         if self.cross_entropy.reduction == LossReduction.MEAN.value:
@@ -868,10 +869,13 @@ class DiceCELoss(_Loss):
 
         if mask is not None:
             # PyTorch does not support `ignore_index` for targets with class probabilities
+            if input.dtype == torch.float16 or input.dtype == torch.bfloat16:
+                input = input.float()  # the loss and its sum can overflow in half precision
+            weight = self.cross_entropy.weight
             loss = F.cross_entropy(
                 input,
-                target,
-                weight=self.cross_entropy.weight,
+                target.to(input),
+                weight=weight.to(input) if weight is not None else None,
                 reduction="none",
                 label_smoothing=self.cross_entropy.label_smoothing,
             )
@@ -889,6 +893,8 @@ class DiceCELoss(_Loss):
             target = target.to(dtype=input.dtype)
 
         if mask is not None:
+            if input.dtype == torch.float16 or input.dtype == torch.bfloat16:
+                input = input.float()  # the loss and its sum can overflow in half precision
             loss = F.binary_cross_entropy_with_logits(
                 input, target * mask, pos_weight=self.binary_cross_entropy.pos_weight, reduction="none"
             )

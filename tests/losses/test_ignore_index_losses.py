@@ -186,7 +186,17 @@ class TestIgnoreIndexLosses(unittest.TestCase):
 
     @staticmethod
     def _dice_ce_data(target_format, ignore_index, kwargs):
-        """Return a loss factory, an input, and a target whose first two rows are ignored."""
+        """
+        Return a loss factory, an input, and a target whose first two rows are ignored.
+
+        Args:
+            target_format: "label", "onehot" or "binary".
+            ignore_index: label to ignore.
+            kwargs: arguments of `DiceCELoss`, `weight` is a flag that is replaced by a tensor.
+
+        Returns:
+            Tuple of a `DiceCELoss` factory with these arguments, the input, and the target.
+        """
         num_classes = 1 if target_format == "binary" else 3
         kwargs = dict(kwargs)
         if kwargs.pop("weight", False):
@@ -204,7 +214,14 @@ class TestIgnoreIndexLosses(unittest.TestCase):
 
     @parameterized.expand(DICE_CE_TEST_CASES)
     def test_dice_ce_loss_matches_crop(self, target_format, ignore_index, kwargs):
-        """Ignoring voxels gives the same loss as cropping them away, and no gradient for them."""
+        """
+        Ignoring voxels gives the same loss as cropping them away, and no gradient for them.
+
+        Args:
+            target_format: "label", "onehot" or "binary".
+            ignore_index: label to ignore.
+            kwargs: arguments of `DiceCELoss`, see `_dice_ce_data`.
+        """
         loss_class, input_data, target = self._dice_ce_data(target_format, ignore_index, kwargs)
         input_data.requires_grad_()
         loss = loss_class(ignore_index=ignore_index)(input_data, target)
@@ -217,7 +234,13 @@ class TestIgnoreIndexLosses(unittest.TestCase):
 
     @parameterized.expand([("label", 255), ("label", 2), ("onehot", 255), ("onehot", 2), ("binary", 255)])
     def test_dice_ce_loss_all_ignored(self, target_format, ignore_index):
-        """The loss and its gradient are zero, not NaN, if every voxel is ignored."""
+        """
+        The loss and its gradient are zero, not NaN, if every voxel is ignored.
+
+        Args:
+            target_format: "label", "onehot" or "binary".
+            ignore_index: label to ignore.
+        """
         loss_class, input_data, target = self._dice_ce_data(target_format, ignore_index, {})
         input_data, target = input_data[:, :, :2].requires_grad_(), target[:, :, :2]
         loss = loss_class(ignore_index=ignore_index)(input_data, target)
@@ -227,7 +250,13 @@ class TestIgnoreIndexLosses(unittest.TestCase):
 
     @parameterized.expand([("label", 255), ("onehot", 255), ("binary", 255)])
     def test_dice_ce_loss_all_ignored_smoothing(self, target_format, ignore_index):
-        """The loss is zero if every voxel is ignored, also if the Dice term alone would be `1 - smooth_nr / smooth_dr`."""
+        """
+        The loss is zero if every voxel is ignored, also if the Dice term alone would be `1 - smooth_nr / smooth_dr`.
+
+        Args:
+            target_format: "label", "onehot" or "binary".
+            ignore_index: label to ignore.
+        """
         loss_class, input_data, target = self._dice_ce_data(target_format, ignore_index, {})
         loss = loss_class(ignore_index=ignore_index, smooth_nr=0.0, smooth_dr=1e-5)
         result = loss(input_data[:, :, :2], target[:, :, :2])
@@ -258,7 +287,12 @@ class TestIgnoreIndexLosses(unittest.TestCase):
 
     @parameterized.expand([(torch.float16,), (torch.bfloat16,), (torch.float64,)])
     def test_dice_ce_loss_input_dtype(self, dtype):
-        """The sum of the cross entropy must not overflow in half precision, or lose double precision."""
+        """
+        The sum of the cross entropy must not overflow in half precision, or lose double precision.
+
+        Args:
+            dtype: data type of the input and target.
+        """
         input_data = torch.randn(1, 3, 258, 256, dtype=dtype, requires_grad=True)
         labels = torch.randint(0, 2, (1, 1, 258, 256))
         labels[:, :, :2] = 2
@@ -276,6 +310,25 @@ class TestIgnoreIndexLosses(unittest.TestCase):
         torch.testing.assert_close(grad[:, :, 2:], expected_grad.to(dtype), rtol=1e-2, atol=1e-6)
         self.assertEqual(grad[:, :, :2].abs().max(), 0)
 
+    def test_dice_ce_loss_ignored_large_logits_half(self):
+        """Ignored logits at the limit of half precision must not affect the loss or gradient of other voxels."""
+        input_data = torch.randn(1, 3, 4, 4, dtype=torch.float16)
+        input_data[:, :, 0] = torch.tensor([65504.0, -65504.0, -65504.0]).view(1, 3, 1)
+        input_data.requires_grad_()
+        labels = torch.randint(0, 2, (1, 1, 4, 4))
+        labels[:, :, 0] = 2
+        target = torch.cat([labels == i for i in range(3)], dim=1).to(torch.float16)
+        loss = DiceCELoss(softmax=True, ignore_index=2, lambda_dice=0.0, weight=torch.ones(3))(input_data, target)
+
+        ref_input = input_data.detach()[:, :, 1:].float().requires_grad_()
+        expected = DiceCELoss(softmax=True, lambda_dice=0.0)(ref_input, target[:, :, 1:].float())
+        torch.testing.assert_close(loss, expected)
+
+        (grad,) = torch.autograd.grad(loss, input_data)
+        (expected_grad,) = torch.autograd.grad(expected, ref_input)
+        torch.testing.assert_close(grad[:, :, 1:], expected_grad.half())
+        self.assertEqual(grad[:, :, 0].abs().max(), 0)
+
     @parameterized.expand(
         [
             (smooth_nr, smooth_dr, target_format)
@@ -284,7 +337,14 @@ class TestIgnoreIndexLosses(unittest.TestCase):
         ]
     )
     def test_dice_ce_loss_ignored_item(self, smooth_nr, smooth_dr, target_format):
-        """An item without labelled voxels adds nothing to the loss or gradient of the other items in the batch."""
+        """
+        An item without labeled voxels adds nothing to the loss or gradient of the other items in the batch.
+
+        Args:
+            smooth_nr: smoothing constant of the numerator of the Dice loss.
+            smooth_dr: smoothing constant of the denominator of the Dice loss.
+            target_format: "label", "onehot" or "binary".
+        """
         loss_class, input_data, target = self._dice_ce_data(target_format, 255, {})
         target[0] = 0 if target_format == "onehot" else 255
         input_data.requires_grad_()
@@ -292,7 +352,7 @@ class TestIgnoreIndexLosses(unittest.TestCase):
 
         for lambda_ce in (0.0, 1.0):  # 0.0 is the same as `DiceLoss`
             loss = loss_class(ignore_index=255, lambda_ce=lambda_ce, **smooth)(input_data, target)
-            # the mean of the Dice loss is over both items, the mean of the cross entropy loss over labelled voxels
+            # the mean of the Dice loss is over both items, the mean of the cross entropy loss over labeled voxels
             loss_ref = loss_class(lambda_dice=0.5, lambda_ce=lambda_ce, **smooth)
             expected = loss_ref(input_data[1:, :, 2:], target[1:, :, 2:])
             torch.testing.assert_close(loss, expected)
