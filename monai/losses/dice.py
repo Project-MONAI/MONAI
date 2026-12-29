@@ -210,6 +210,12 @@ class DiceLoss(_Loss):
         numerator = 2 * tp + self.smooth_nr
         denominator = 2 * (tp + fp + fn) + self.smooth_dr
 
+        if mask is not None:
+            # the loss is 0, for any smoothing values, where every voxel is ignored
+            labelled = mask.sum(dim=reduce_axis) > 0
+            numerator = torch.where(labelled, numerator, torch.ones_like(numerator))
+            denominator = torch.where(labelled, denominator, torch.ones_like(denominator))
+
         f: torch.Tensor = 1 - numerator / denominator
 
         num_of_classes = target.shape[1]
@@ -835,10 +841,12 @@ class DiceCELoss(_Loss):
             mask: mask with the same shape as `loss`, 0 for ignored voxels.
 
         """
+        if loss.dtype == torch.float16 or loss.dtype == torch.bfloat16:
+            loss = loss.float()  # the sums below overflow or are rounded in half precision
+        mask = mask.to(loss)
         loss = (loss * mask).sum()
         if self.cross_entropy.reduction == LossReduction.MEAN.value:
-            # count in float32, half precision overflows from 65520 voxels on
-            loss = loss / mask.sum(dtype=torch.float32).clamp(min=1e-5)
+            loss = loss / mask.sum().clamp(min=1e-5)
         return loss
 
     def ce(self, input: torch.Tensor, target: torch.Tensor) -> torch.Tensor:

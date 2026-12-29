@@ -256,6 +256,51 @@ class TestIgnoreIndexLosses(unittest.TestCase):
         (expected_grad,) = torch.autograd.grad(expected, input_data)
         torch.testing.assert_close(grad, expected_grad)
 
+    @parameterized.expand([(torch.float16,), (torch.bfloat16,), (torch.float64,)])
+    def test_dice_ce_loss_input_dtype(self, dtype):
+        """The sum of the cross entropy must not overflow in half precision, or lose double precision."""
+        input_data = torch.randn(1, 3, 258, 256, dtype=dtype, requires_grad=True)
+        labels = torch.randint(0, 2, (1, 1, 258, 256))
+        labels[:, :, :2] = 2
+        target = torch.cat([labels == i for i in range(3)], dim=1).to(dtype)
+        loss = DiceCELoss(softmax=True, ignore_index=2, lambda_dice=0.0)(input_data, target)
+
+        ref_dtype = torch.promote_types(dtype, torch.float32)
+        ref_input = input_data.detach()[:, :, 2:].to(ref_dtype).requires_grad_()
+        expected = DiceCELoss(softmax=True, lambda_dice=0.0)(ref_input, target[:, :, 2:].to(ref_dtype))
+        rtol = 1e-12 if dtype == torch.float64 else 1e-3
+        torch.testing.assert_close(loss, expected, rtol=rtol, atol=0.0)
+
+        (grad,) = torch.autograd.grad(loss, input_data)
+        (expected_grad,) = torch.autograd.grad(expected, ref_input)
+        torch.testing.assert_close(grad[:, :, 2:], expected_grad.to(dtype), rtol=1e-2, atol=1e-6)
+        self.assertEqual(grad[:, :, :2].abs().max(), 0)
+
+    @parameterized.expand(
+        [
+            (smooth_nr, smooth_dr, target_format)
+            for smooth_nr, smooth_dr in [(0.0, 0.0), (0.0, 1e-5), (1e-5, 1e-5)]
+            for target_format in ["label", "onehot", "binary"]
+        ]
+    )
+    def test_dice_ce_loss_ignored_item(self, smooth_nr, smooth_dr, target_format):
+        """An item without labelled voxels adds nothing to the loss or gradient of the other items in the batch."""
+        loss_class, input_data, target = self._dice_ce_data(target_format, 255, {})
+        target[0] = 0 if target_format == "onehot" else 255
+        input_data.requires_grad_()
+        smooth = {"smooth_nr": smooth_nr, "smooth_dr": smooth_dr}
+
+        for lambda_ce in (0.0, 1.0):  # 0.0 is the same as `DiceLoss`
+            loss = loss_class(ignore_index=255, lambda_ce=lambda_ce, **smooth)(input_data, target)
+            # the mean of the Dice loss is over both items, the mean of the cross entropy loss over labelled voxels
+            loss_ref = loss_class(lambda_dice=0.5, lambda_ce=lambda_ce, **smooth)
+            expected = loss_ref(input_data[1:, :, 2:], target[1:, :, 2:])
+            torch.testing.assert_close(loss, expected)
+
+            (grad,) = torch.autograd.grad(loss, input_data)
+            (expected_grad,) = torch.autograd.grad(expected, input_data)
+            torch.testing.assert_close(grad, expected_grad)
+
 
 if __name__ == "__main__":
     unittest.main()
