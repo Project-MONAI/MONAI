@@ -889,16 +889,18 @@ class DiceCELoss(_Loss):
 
         """
         mask = create_ignore_mask(target, self.ignore_index)
-        if not torch.is_floating_point(target):
-            target = target.to(dtype=input.dtype)
-
         if mask is not None:
             if input.dtype == torch.float16 or input.dtype == torch.bfloat16:
                 input = input.float()  # the loss and its sum can overflow in half precision
+            # mask before the conversion, `ignore_index` can be out of range for the type of the input
+            target = (target * mask).to(input)
             loss = F.binary_cross_entropy_with_logits(
-                input, target * mask, pos_weight=self.binary_cross_entropy.pos_weight, reduction="none"
+                input, target, pos_weight=self.binary_cross_entropy.pos_weight, reduction="none"
             )
             return self._masked_reduction(loss, mask)
+
+        if not torch.is_floating_point(target):
+            target = target.to(dtype=input.dtype)
 
         return self.binary_cross_entropy(input, target)  # type: ignore[no-any-return]
 

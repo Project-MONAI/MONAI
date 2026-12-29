@@ -329,6 +329,22 @@ class TestIgnoreIndexLosses(unittest.TestCase):
         torch.testing.assert_close(grad[:, :, 1:], expected_grad.half())
         self.assertEqual(grad[:, :, 0].abs().max(), 0)
 
+    def test_dice_ce_loss_large_ignore_index_half(self):
+        """An `ignore_index` that is out of range in half precision must not affect the loss or gradient."""
+        input_data = torch.randn(1, 1, 4, 4, dtype=torch.float16, requires_grad=True)
+        target = torch.randint(0, 2, (1, 1, 4, 4))
+        target[:, :, 0] = 65535
+        loss = DiceCELoss(sigmoid=True, ignore_index=65535)(input_data, target)
+
+        ref_input = input_data.detach()[:, :, 1:].float().requires_grad_()
+        expected = DiceCELoss(sigmoid=True)(ref_input, target[:, :, 1:])
+        torch.testing.assert_close(loss, expected, rtol=1e-3, atol=0.0)
+
+        (grad,) = torch.autograd.grad(loss, input_data)
+        (expected_grad,) = torch.autograd.grad(expected, ref_input)
+        torch.testing.assert_close(grad[:, :, 1:], expected_grad.half(), rtol=1e-2, atol=1e-4)
+        self.assertEqual(grad[:, :, 0].abs().max(), 0)
+
     @parameterized.expand(
         [
             (smooth_nr, smooth_dr, target_format)
