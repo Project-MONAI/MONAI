@@ -58,6 +58,7 @@ def sliding_window_inference(
     buffer_dim: int = -1,
     with_coord: bool = False,
     *args: Any,
+    offset_divisible: Sequence[int] | int = 1,
     **kwargs: Any,
 ) -> torch.Tensor | tuple[torch.Tensor, ...] | dict[Any, torch.Tensor]:
     """
@@ -69,7 +70,8 @@ def sliding_window_inference(
     could be ([128,64,256], [64,32,128]).
     In this case, the parameter `overlap` and `roi_size` need to be carefully chosen to ensure the output ROI is still
     an integer. If the predictor's input and output spatial sizes are not equal, we recommend choosing the parameters
-    so that `overlap*roi_size*output_size/input_size` is an integer (for each spatial dimension).
+    so that `overlap*roi_size*output_size/input_size` is an integer (for each spatial dimension), or setting
+    `offset_divisible` to the largest stride of the outputs.
 
     When roi_size is larger than the inputs' spatial size, the input image are padded during inference.
     To maintain the same spatial sizes, the output image will be cropped to the original input size.
@@ -129,6 +131,12 @@ def sliding_window_inference(
         with_coord: whether to pass the window coordinates to ``predictor``. Default is False.
             If True, the signature of ``predictor`` should be ``predictor(patch_data, patch_coord, ...)``.
         args: optional args to be passed to ``predictor``.
+        offset_divisible: the scan interval, and the padding before the image when ``roi_size`` is larger than inputs,
+            are rounded down to a multiple of this value in each spatial dimension (the scan interval is at least this
+            value). Set it to a common multiple of the strides of ``predictor``'s outputs, usually the largest stride,
+            so that every window starts on a whole output element and coarse outputs are stitched and cropped without
+            a shift. This requires that ``roi_size``, and the input size if it is larger, are multiples of it as well.
+            Defaults to 1, which applies no rounding.
         kwargs: optional keyword args to be passed to ``predictor``.
 
     Note:
@@ -162,6 +170,7 @@ def sliding_window_inference(
         if buffer_dim < 0:
             buffer_dim += num_spatial_dims
     overlap = ensure_tuple_rep(overlap, num_spatial_dims)
+    offset_divisible = tuple(max(d, 1) for d in ensure_tuple_rep(offset_divisible, num_spatial_dims))
     for o in overlap:
         if o < 0 or o >= 1:
             raise ValueError(f"overlap must be >= 0 and < 1, got {overlap}.")
@@ -187,6 +196,13 @@ def sliding_window_inference(
     for k in range(len(inputs.shape) - 1, 1, -1):
         diff = max(roi_size[k - 2] - inputs.shape[k], 0)
         half = diff // 2
+        if diff > 0:
+            # coarse outputs can only be cropped by whole elements, so the padding before the image must cover whole
+            # elements, unless the padding after it would then be larger than the mode allows for this image size
+            aligned = half // offset_divisible[k - 2] * offset_divisible[k - 2]
+            pad_limits = {PytorchPadMode.REFLECT: inputs.shape[k] - 1, PytorchPadMode.CIRCULAR: inputs.shape[k]}
+            if diff - aligned <= pad_limits.get(look_up_option(padding_mode, PytorchPadMode), diff):
+                half = aligned
         pad_size.extend([half, diff - half])
     if any(pad_size):
         inputs = F.pad(inputs, pad=pad_size, mode=look_up_option(padding_mode, PytorchPadMode), value=cval)
@@ -194,7 +210,7 @@ def sliding_window_inference(
             condition = F.pad(condition, pad=pad_size, mode=look_up_option(padding_mode, PytorchPadMode), value=cval)
 
     # Store all slices
-    scan_interval = _get_scan_interval(image_size, roi_size, num_spatial_dims, overlap)
+    scan_interval = _get_scan_interval(image_size, roi_size, num_spatial_dims, overlap, offset_divisible)
     slices = dense_patch_slices(image_size, roi_size, scan_interval, return_slice=not buffered)
 
     num_win = len(slices)  # number of windows per image
@@ -397,12 +413,16 @@ def _compute_coords(coords, z_scale, out, patch):
 
 
 def _get_scan_interval(
-    image_size: Sequence[int], roi_size: Sequence[int], num_spatial_dims: int, overlap: Sequence[float]
+    image_size: Sequence[int],
+    roi_size: Sequence[int],
+    num_spatial_dims: int,
+    overlap: Sequence[float],
+    offset_divisible: Sequence[int],
 ) -> tuple[int, ...]:
     """
     Compute scan interval according to the image size, roi size and overlap.
-    Scan interval will be `int((1 - overlap) * roi_size)`, if interval is 0,
-    use 1 instead to make sure sliding window works.
+    Scan interval will be `int((1 - overlap) * roi_size)` rounded down to a multiple of `offset_divisible`,
+    if interval is 0, use `offset_divisible` (at most `roi_size`) instead to make sure sliding window works.
 
     """
     if len(image_size) != num_spatial_dims:
@@ -411,12 +431,13 @@ def _get_scan_interval(
         raise ValueError(f"len(roi_size) {len(roi_size)} different from spatial dims {num_spatial_dims}.")
 
     scan_interval = []
-    for i, o in zip(range(num_spatial_dims), overlap):
+    for i, o, d in zip(range(num_spatial_dims), overlap, offset_divisible):
         if roi_size[i] == image_size[i]:
             scan_interval.append(int(roi_size[i]))
         else:
-            interval = int(roi_size[i] * (1 - o))
-            scan_interval.append(interval if interval > 0 else 1)
+            # coarse outputs can only be stitched at whole elements, so every window must start on a multiple of d
+            interval = int(roi_size[i] * (1 - o)) // d * d
+            scan_interval.append(interval if interval > 0 else min(d, roi_size[i]))
     return tuple(scan_interval)
 
 

@@ -52,6 +52,24 @@ class TestSliceInferer(unittest.TestCase):
         # test that the inferer can be run multiple times
         result = inferer(input_volume, model)
 
+    @parameterized.expand(TEST_CASES)
+    def test_offset_divisible(self, spatial_dim):
+        """
+        A 2D ``offset_divisible`` must keep coarse outputs of every slice aligned with the volume.
+
+        Args:
+            spatial_dim: dimension to slide across.
+        """
+        spatial_dim = int(spatial_dim)
+        spatial_size, stride = [24, 40], [8, 4]
+        spatial_size.insert(spatial_dim, 3)
+        stride.insert(spatial_dim, 1)
+        inputs = torch.arange(3 * 24 * 40, dtype=torch.float32).reshape(1, 1, *spatial_size)
+
+        inferer = SliceInferer(spatial_dim, roi_size=(32, 16), overlap=0.3, offset_divisible=(8, 4))
+        result = inferer(inputs, lambda x: torch.nn.functional.avg_pool2d(x, (8, 4)))
+        torch.testing.assert_close(result, torch.nn.functional.avg_pool3d(inputs, stride))
+
 
 class TestSliceInfererCond(unittest.TestCase):
 
