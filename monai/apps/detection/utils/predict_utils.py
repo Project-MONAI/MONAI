@@ -11,10 +11,27 @@
 
 from __future__ import annotations
 
+import math
+
 import torch
+import torch.nn.functional as F
 from torch import Tensor, nn
 
+from monai.data.meta_tensor import MetaTensor
+from monai.data.utils import compute_importance_map, dense_patch_slices
 from monai.inferers import SlidingWindowInferer
+from monai.utils import (
+    PytorchPadMode,
+    convert_data_type,
+    convert_to_dst_type,
+    ensure_tuple,
+    ensure_tuple_rep,
+    fall_back_tuple,
+    look_up_option,
+    optional_import,
+)
+
+tqdm, _ = optional_import("tqdm", name="tqdm")
 
 
 def ensure_dict_value_to_list_(head_outputs: dict[str, list[Tensor]], keys: list[str] | None = None) -> None:
@@ -133,9 +150,173 @@ def predict_with_inferer(
     """
     if inferer is None:
         raise ValueError("Please set inferer as a monai.inferers.inferer.SlidingWindowInferer(*)")
-    head_outputs_sequence = inferer(images, _network_sequence_output, network, keys=keys)
+    if isinstance(inferer, SlidingWindowInferer) and not inferer.buffer_steps and not inferer.with_coord:
+        head_outputs_sequence = _stride_aligned_sliding_window_inference(images, network, keys, inferer)
+    else:
+        head_outputs_sequence = inferer(images, _network_sequence_output, network, keys=keys)
     num_output_levels: int = len(head_outputs_sequence) // len(keys)
     head_outputs = {}
     for i, k in enumerate(keys):
         head_outputs[k] = list(head_outputs_sequence[num_output_levels * i : num_output_levels * (i + 1)])
     return head_outputs
+
+
+def _stride_aligned_sliding_window_inference(
+    images: Tensor, network: nn.Module, keys: list[str], inferer: SlidingWindowInferer
+) -> list[Tensor]:
+    """
+    Run sliding-window inference while keeping downsampled feature maps aligned
+    to the input coordinate grid.
+
+    Unlike generic ``sliding_window_inference`` (which pads symmetrically and
+    truncates ``start * out_size / roi_size``), this helper:
+
+    1. Right-pads inputs smaller than ``roi_size`` so output cell 0 stays
+       anchored at input coordinate 0 without half-cell shifts or extra cells.
+    2. Aligns the scan interval (and any trailing right-padding when
+       ``image_size > roi_size``) to the per-axis LCM of all output strides so
+       every window pastes at an exact integer feature-map offset.
+
+    Falls back to ``inferer(...)`` if any output has non-integer stride or a
+    stride larger than ``roi_size``.
+    """
+    compute_dtype = images.dtype
+    batch_size, _, *image_size_ = images.shape
+    num_spatial_dims = len(image_size_)
+    device = inferer.device or images.device
+    sw_device = inferer.sw_device or images.device
+    if inferer.device is None and inferer.cpu_thresh is not None and images.shape[2:].numel() > inferer.cpu_thresh:
+        device = "cpu"
+
+    overlap = ensure_tuple_rep(inferer.overlap, num_spatial_dims)
+    for o in overlap:
+        if o < 0 or o >= 1:
+            raise ValueError(f"overlap must be >= 0 and < 1, got {overlap}.")
+
+    temp_meta = None
+    if isinstance(images, MetaTensor):
+        temp_meta = MetaTensor([]).copy_meta_from(images, copy_attr=False)
+    inputs = convert_data_type(images, torch.Tensor, wrap_sequence=True)[0]
+    roi_size = fall_back_tuple(inferer.roi_size, image_size_)
+    pad_mode = look_up_option(inferer.padding_mode, PytorchPadMode)
+
+    # Right-pad axes smaller than roi_size so cell 0 stays anchored at index 0.
+    pad_size: list[int] = []
+    for d in range(num_spatial_dims - 1, -1, -1):
+        pad_size.extend([0, max(roi_size[d] - image_size_[d], 0)])
+    if any(pad_size):
+        inputs = F.pad(inputs, pad=pad_size, mode=pad_mode, value=inferer.cval)
+    padded_size = tuple(inputs.shape[2:])
+
+    # Probe window 0 (always at origin) once to discover exact output strides.
+    first_slice = tuple(slice(0, r) for r in roi_size)
+    first_win = inputs[(slice(0, 1), slice(None), *first_slice)].to(sw_device)
+    first_out = _network_sequence_output(first_win, network, keys=keys)
+
+    strides: list[tuple[int, ...]] = []
+    for out_t in first_out:
+        out_shape = out_t.shape[2:]
+        if len(out_shape) != num_spatial_dims or any(
+            o <= 0 or r % o != 0 for r, o in zip(roi_size, out_shape)
+        ):
+            return list(inferer(images, _network_sequence_output, network, keys=keys))
+        strides.append(tuple(r // o for r, o in zip(roi_size, out_shape)))
+
+    lcm_stride = tuple(math.lcm(*(s[d] for s in strides)) for d in range(num_spatial_dims))
+    if any(lcm_stride[d] > roi_size[d] for d in range(num_spatial_dims)):
+        return list(inferer(images, _network_sequence_output, network, keys=keys))
+
+    # Right-pad axes longer than roi_size so (padded_size - roi_size) is also
+    # a multiple of lcm_stride, keeping the final window stride-aligned.
+    extra_pad: list[int] = []
+    for d in range(num_spatial_dims - 1, -1, -1):
+        if padded_size[d] > roi_size[d]:
+            rem = (padded_size[d] - roi_size[d]) % lcm_stride[d]
+            extra_pad.extend([0, (lcm_stride[d] - rem) % lcm_stride[d]])
+        else:
+            extra_pad.extend([0, 0])
+    if any(extra_pad):
+        inputs = F.pad(inputs, pad=extra_pad, mode=pad_mode, value=inferer.cval)
+        padded_size = tuple(inputs.shape[2:])
+
+    scan_interval = []
+    for d in range(num_spatial_dims):
+        if roi_size[d] == padded_size[d]:
+            scan_interval.append(int(roi_size[d]))
+        else:
+            raw_step = int(roi_size[d] * (1 - overlap[d]))
+            scan_interval.append(max(lcm_stride[d], (raw_step // lcm_stride[d]) * lcm_stride[d]))
+
+    slices = dense_patch_slices(padded_size, roi_size, tuple(scan_interval), return_slice=True)
+    num_win = len(slices)
+    all_jobs = [(b, w) for b in range(batch_size) for w in range(num_win)]
+
+    if inferer.roi_weight_map is not None and tuple(inferer.roi_weight_map.shape) == tuple(roi_size):
+        importance_map = inferer.roi_weight_map
+    else:
+        importance_map = compute_importance_map(
+            ensure_tuple(roi_size),
+            mode=inferer.mode,
+            sigma_scale=inferer.sigma_scale,
+            device=sw_device,
+            dtype=compute_dtype,
+        )
+    if importance_map.ndim == num_spatial_dims:
+        importance_map = importance_map[None, None]
+    importance_map = importance_map.to(dtype=compute_dtype, device=sw_device)
+
+    output_list: list[Tensor] = []
+    count_map_list: list[Tensor] = []
+    weights_list: list[Tensor] = []
+    for ss, out_t in enumerate(first_out):
+        seg_chns, seg_shape = out_t.shape[1], out_t.shape[2:]
+        s_ss = strides[ss]
+        out_spatial = [padded_size[d] // s_ss[d] for d in range(num_spatial_dims)]
+        w_t = importance_map if tuple(seg_shape) == tuple(roi_size) else F.interpolate(
+            importance_map, seg_shape, mode="nearest"
+        )
+        w_t = w_t.to(dtype=compute_dtype, device=sw_device)
+        weights_list.append(w_t)
+        output_list.append(torch.zeros([batch_size, seg_chns, *out_spatial], dtype=compute_dtype, device=device))
+        count_map = torch.zeros([1, 1, *out_spatial], dtype=compute_dtype, device=device)
+        w_t_dev = w_t.to(device)
+        for sl in slices:
+            sl_scaled = tuple(slice(sl[d].start // s_ss[d], sl[d].stop // s_ss[d]) for d in range(num_spatial_dims))
+            count_map[(slice(None), slice(None), *sl_scaled)] += w_t_dev
+        count_map_list.append(count_map)
+
+        # Reuse the already-computed window 0 for batch item 0.
+        sl0_scaled = tuple(slice(0, seg_shape[d]) for d in range(num_spatial_dims))
+        output_list[ss][(slice(0, 1), slice(None), *sl0_scaled)] += (out_t * w_t).to(device)
+
+    remaining_jobs = all_jobs[1:]
+    sw_batch_size = inferer.sw_batch_size
+    ranges = range(0, len(remaining_jobs), sw_batch_size)
+    for start_idx in tqdm(ranges) if inferer.progress else ranges:
+        batch_jobs = remaining_jobs[start_idx : start_idx + sw_batch_size]
+        win_slices = [(slice(b, b + 1), slice(None), *slices[w]) for b, w in batch_jobs]
+        if len(win_slices) > 1:
+            win_data = torch.cat([inputs[ws] for ws in win_slices]).to(sw_device)
+        else:
+            win_data = inputs[win_slices[0]].to(sw_device)
+        batch_out = _network_sequence_output(win_data, network, keys=keys)
+        for ss, out_t in enumerate(batch_out):
+            s_ss = strides[ss]
+            weighted = (out_t * weights_list[ss]).to(device)
+            for idx, (b, w) in enumerate(batch_jobs):
+                sl = slices[w]
+                sl_scaled = tuple(
+                    slice(sl[d].start // s_ss[d], sl[d].stop // s_ss[d]) for d in range(num_spatial_dims)
+                )
+                output_list[ss][(slice(b, b + 1), slice(None), *sl_scaled)] += weighted[idx : idx + 1]
+
+    for ss in range(len(output_list)):
+        s_ss = strides[ss]
+        output_list[ss] /= count_map_list[ss]
+        final_slicing = tuple(
+            slice(0, int(round(image_size_[d] / s_ss[d]))) for d in range(num_spatial_dims)
+        )
+        output_list[ss] = output_list[ss][(slice(None), slice(None), *final_slicing)]
+
+    dst = temp_meta if temp_meta is not None else images
+    return list(convert_to_dst_type(output_list, dst, device=device)[0])
