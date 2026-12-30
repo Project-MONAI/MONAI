@@ -270,49 +270,42 @@ def download_url(
             raise HashCheckError(f"{hash_type} hash check of existing file failed: {filepath=}, expected {hash_type=}.")
         logger.info(f"File exists: {filepath}, skipped downloading.")
         return
-    download_complete = False
-    try:
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            tmp_name = Path(tmp_dir, _basename(filepath))
-            if urlparse(url).netloc == "drive.google.com":
-                if not has_gdown:
-                    raise RuntimeError("To download files from Google Drive, please install the gdown dependency.")
-                if "fuzzy" not in gdown_kwargs and not min_version(gdown, "6.0.0"):  # "fuzzy" dropped in gdown 6.0.0
-                    gdown_kwargs["fuzzy"] = True  # default to true for flexible url
-                gdown.download(url, f"{tmp_name}", quiet=not progress, **gdown_kwargs)
-            elif urlparse(url).netloc == "cloud-api.yandex.net":
-                with urlopen(url) as response:
-                    code = response.getcode()
-                    if code == 200:
-                        download_url = json.load(response)["href"]
-                        _download_with_progress(download_url, tmp_name, progress=progress)
-                    else:
-                        raise RuntimeError(
-                            f"Download of file from {download_url}, received from {url} "
-                            + f" to {filepath} failed due to network issue or denied permission."
-                        )
-            else:
-                _download_with_progress(url, tmp_name, progress=progress)
-            if not tmp_name.exists():
-                raise RuntimeError(
-                    f"Download of file from {url} to {filepath} failed due to network issue or denied permission."
-                )
-            if not check_hash(tmp_name, hash_val, hash_type):
-                raise HashCheckError(
-                    f"{hash_type} hash check of downloaded file failed: {url=}, "
-                    f"{filepath=}, expected {hash_type}={hash_val}, "
-                    f"The file may be corrupted or tampered with. "
-                    "Please retry the download or verify the source."
-                )
-            file_dir = filepath.parent
-            if file_dir:
-                os.makedirs(file_dir, exist_ok=True)
-            shutil.move(f"{tmp_name}", f"{filepath}")  # copy the downloaded to a user-specified cache.
-            download_complete = True
-    except (PermissionError, NotADirectoryError):  # project-monai/monai issue #3613 #3757 for windows
-        # Retain only the historical post-publication cleanup exemption.
-        if not download_complete:
-            raise
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+        tmp_name = Path(tmp_dir, _basename(filepath))
+        if urlparse(url).netloc == "drive.google.com":
+            if not has_gdown:
+                raise RuntimeError("To download files from Google Drive, please install the gdown dependency.")
+            if "fuzzy" not in gdown_kwargs and not min_version(gdown, "6.0.0"):  # "fuzzy" dropped in gdown 6.0.0
+                gdown_kwargs["fuzzy"] = True  # default to true for flexible url
+            gdown.download(url, f"{tmp_name}", quiet=not progress, **gdown_kwargs)
+        elif urlparse(url).netloc == "cloud-api.yandex.net":
+            with urlopen(url) as response:
+                code = response.getcode()
+                if code == 200:
+                    download_url = json.load(response)["href"]
+                    _download_with_progress(download_url, tmp_name, progress=progress)
+                else:
+                    raise RuntimeError(
+                        f"Download of file from {download_url}, received from {url} "
+                        + f" to {filepath} failed due to network issue or denied permission."
+                    )
+        else:
+            _download_with_progress(url, tmp_name, progress=progress)
+        if not tmp_name.exists():
+            raise RuntimeError(
+                f"Download of file from {url} to {filepath} failed due to network issue or denied permission."
+            )
+        if not check_hash(tmp_name, hash_val, hash_type):
+            raise HashCheckError(
+                f"{hash_type} hash check of downloaded file failed: {url=}, "
+                f"{filepath=}, expected {hash_type}={hash_val}, "
+                f"The file may be corrupted or tampered with. "
+                "Please retry the download or verify the source."
+            )
+        file_dir = filepath.parent
+        if file_dir:
+            os.makedirs(file_dir, exist_ok=True)
+        shutil.move(f"{tmp_name}", f"{filepath}")  # copy the downloaded to a user-specified cache.
     logger.info(f"Downloaded: {filepath}")
 
 
