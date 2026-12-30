@@ -22,7 +22,7 @@ from monai.data.synthetic import create_test_image_2d, create_test_image_3d
 from monai.transforms.utils_pytorch_numpy_unification import moveaxis
 from monai.utils.module import optional_import
 from monai.visualize.utils import blend_images
-from tests.test_utils import TEST_NDARRAYS
+from tests.test_utils import TEST_NDARRAYS, assert_allclose
 
 plt, has_matplotlib = optional_import("matplotlib.pyplot")
 
@@ -57,6 +57,34 @@ class TestBlendImages(unittest.TestCase):
         if blended.ndim > 3:
             blended = blended[blended.shape[0] // 2]
         plt.imshow(blended)
+
+    @parameterized.expand([(p,) for p in TEST_NDARRAYS])
+    def test_alpha_not_modified(self, p):
+        image, label = p(np.full((1, 4, 4), 0.5, dtype=np.float32)), p(np.eye(4, dtype=np.float32)[None])
+        alpha = p(np.full((1, 4, 4), 0.5, dtype=np.float32))
+        blend_images(image, label, alpha)
+        assert_allclose(alpha, np.full((1, 4, 4), 0.5), type_test=False)
+
+    @parameterized.expand([(p, dtype) for p in TEST_NDARRAYS for dtype in (np.uint8, np.int64, bool)])
+    def test_non_float_label(self, p, dtype):
+        """Without rescaling, the label dtype must not truncate the colors or the label weight."""
+        image = np.full((3, 4, 4), 0.2, dtype=np.float32)
+        label = np.eye(4, dtype=dtype)[None]
+        blended = blend_images(p(image), p(label), alpha=0.5, rescale_arrays=False)
+
+        color = np.asarray(plt.colormaps.get_cmap("hsv")(1)[:3])[:, None, None]
+        expected = np.where(label == 0, image, 0.5 * image + 0.5 * color)
+        assert_allclose(blended, expected, type_test=False, atol=1e-5)
+
+    @parameterized.expand([(p, transparent) for p in TEST_NDARRAYS for transparent in (True, False)])
+    def test_rgb_alpha(self, p, transparent):
+        """An alpha of the same size as an RGB image gives the same result as a single channel alpha."""
+        image = p(np.linspace(0, 1, 48, dtype=np.float32).reshape(3, 4, 4))
+        label = p(np.eye(4, dtype=np.float32)[None])
+        alpha = np.linspace(0, 1, 16, dtype=np.float32).reshape(1, 4, 4)
+        expected = blend_images(image, label, p(alpha), transparent_background=transparent)
+        blended = blend_images(image, label, p(np.repeat(alpha, 3, axis=0)), transparent_background=transparent)
+        assert_allclose(blended, expected)
 
 
 if __name__ == "__main__":

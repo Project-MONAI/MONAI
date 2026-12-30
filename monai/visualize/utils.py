@@ -212,19 +212,23 @@ def blend_images(
         label_np, *_ = convert_data_type(label, np.ndarray)
         label_rgb_np = _cmap(label_np[0])
         label_rgb_np = np.moveaxis(label_rgb_np, -1, 0)[:3]  # pyrefly: ignore [bad-specialization]
-        label_rgb, *_ = convert_to_dst_type(label_rgb_np, label)
+        label_rgb, *_ = convert_to_dst_type(label_rgb_np, label_float)
         return label_rgb
+
+    # the colors and the label weight are fractional, an integer or boolean label dtype would truncate them
+    is_float = label.is_floating_point() if isinstance(label, torch.Tensor) else np.issubdtype(label.dtype, np.floating)
+    label_float = label if is_float else convert_data_type(label, dtype=np.float32)[0]
 
     label_rgb = get_label_rgb(cmap, label)
     if isinstance(alpha, (torch.Tensor, np.ndarray)):
         w_label = alpha
     elif isinstance(label, torch.Tensor):
-        w_label = torch.full_like(label, alpha)
+        w_label = torch.full_like(label_float, alpha)
     else:
-        w_label = np.full_like(label, alpha)
+        w_label = np.full_like(label_float, alpha)
     if transparent_background:
-        # where label == 0 (background), set label alpha to 0
-        w_label[label == 0] = 0  # pytype: disable=unsupported-operands
+        # where label == 0 (background), set label alpha to 0 without modifying the input `alpha`
+        w_label = w_label * (label != 0)
 
     w_image = 1 - w_label
     return w_image * image + w_label * label_rgb
