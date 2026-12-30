@@ -172,5 +172,15 @@ def compute_iou(
     union = y_o + y_pred_o - intersection
 
     if ignore_empty:
-        return torch.where(y_o > 0, (intersection) / union, torch.tensor(float("nan"), device=y_o.device))
-    return torch.where(union > 0, (intersection) / union, torch.tensor(1.0, device=y_o.device))
+        result = torch.where(y_o > 0, (intersection) / union, torch.tensor(float("nan"), device=y_o.device))
+    else:
+        result = torch.where(union > 0, (intersection) / union, torch.tensor(1.0, device=y_o.device))
+
+    if ignore_index is not None and original_y.shape[1] > 1 and 0 <= ignore_index < original_y.shape[1]:
+        # The ignored class is not scored. NaN keeps it out of the reduction
+        # even when ignore_empty is False, instead of scoring the masked-out
+        # channel as an empty class. Sentinel values have no channel to drop.
+        ignored_channel = ignore_index if include_background else ignore_index - 1
+        if 0 <= ignored_channel < result.shape[1]:
+            result[:, ignored_channel] = float("nan")
+    return result

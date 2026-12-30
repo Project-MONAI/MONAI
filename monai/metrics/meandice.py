@@ -463,6 +463,12 @@ class DiceHelper:
                 continue
             c_list = []
             for c in range(first_ch, n_pred_ch) if n_pred_ch > 1 else [1]:
+                if c == self.ignore_index:
+                    # The ignored class is not scored. Returning NaN keeps it out of
+                    # the reduction even when ignore_empty is False, instead of
+                    # scoring the masked-out channel as an empty class.
+                    c_list.append(torch.tensor(float("nan"), device=y.device))
+                    continue
                 x_pred = (y_pred[b, 0] == c) if (y_pred.shape[1] == 1) else y_pred[b, c].bool()
                 x = (y[b, 0] == c) if (y.shape[1] == 1) else y[b, c]
 
