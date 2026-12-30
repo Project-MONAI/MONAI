@@ -216,9 +216,7 @@ def _stride_aligned_sliding_window_inference(
     strides: list[tuple[int, ...]] = []
     for out_t in first_out:
         out_shape = out_t.shape[2:]
-        if len(out_shape) != num_spatial_dims or any(
-            o <= 0 or r % o != 0 for r, o in zip(roi_size, out_shape)
-        ):
+        if len(out_shape) != num_spatial_dims or any(o <= 0 or r % o != 0 for r, o in zip(roi_size, out_shape)):
             return list(inferer(images, _network_sequence_output, network, keys=keys))
         strides.append(tuple(r // o for r, o in zip(roi_size, out_shape)))
 
@@ -272,8 +270,10 @@ def _stride_aligned_sliding_window_inference(
         seg_chns, seg_shape = out_t.shape[1], out_t.shape[2:]
         s_ss = strides[ss]
         out_spatial = [padded_size[d] // s_ss[d] for d in range(num_spatial_dims)]
-        w_t = importance_map if tuple(seg_shape) == tuple(roi_size) else F.interpolate(
-            importance_map, seg_shape, mode="nearest"
+        w_t = (
+            importance_map
+            if tuple(seg_shape) == tuple(roi_size)
+            else F.interpolate(importance_map, seg_shape, mode="nearest")
         )
         w_t = w_t.to(dtype=compute_dtype, device=sw_device)
         weights_list.append(w_t)
@@ -305,17 +305,13 @@ def _stride_aligned_sliding_window_inference(
             weighted = (out_t * weights_list[ss]).to(device)
             for idx, (b, w) in enumerate(batch_jobs):
                 sl = slices[w]
-                sl_scaled = tuple(
-                    slice(sl[d].start // s_ss[d], sl[d].stop // s_ss[d]) for d in range(num_spatial_dims)
-                )
+                sl_scaled = tuple(slice(sl[d].start // s_ss[d], sl[d].stop // s_ss[d]) for d in range(num_spatial_dims))
                 output_list[ss][(slice(b, b + 1), slice(None), *sl_scaled)] += weighted[idx : idx + 1]
 
     for ss in range(len(output_list)):
         s_ss = strides[ss]
         output_list[ss] /= count_map_list[ss]
-        final_slicing = tuple(
-            slice(0, int(round(image_size_[d] / s_ss[d]))) for d in range(num_spatial_dims)
-        )
+        final_slicing = tuple(slice(0, int(round(image_size_[d] / s_ss[d]))) for d in range(num_spatial_dims))
         output_list[ss] = output_list[ss][(slice(None), slice(None), *final_slicing)]
 
     dst = temp_meta if temp_meta is not None else images
