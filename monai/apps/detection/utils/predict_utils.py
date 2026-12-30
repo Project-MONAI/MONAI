@@ -205,9 +205,13 @@ def _stride_aligned_sliding_window_inference(
     for d in range(num_spatial_dims - 1, -1, -1):
         pad_size.extend([0, max(roi_size[d] - image_size_[d], 0)])
     if any(pad_size):
-        # PyTorch reflect padding requires each pad extent < input dimension.
-        if pad_mode == PytorchPadMode.REFLECT and any(
-            pad_size[2 * (num_spatial_dims - 1 - d) + 1] >= image_size_[d] for d in range(num_spatial_dims)
+        # PyTorch reflect padding requires pad < dim; circular requires pad <= dim.
+        if (
+            pad_mode == PytorchPadMode.REFLECT
+            and any(pad_size[2 * (num_spatial_dims - 1 - d) + 1] >= image_size_[d] for d in range(num_spatial_dims))
+        ) or (
+            pad_mode == PytorchPadMode.CIRCULAR
+            and any(pad_size[2 * (num_spatial_dims - 1 - d) + 1] > image_size_[d] for d in range(num_spatial_dims))
         ):
             return list(inferer(images, _network_sequence_output, network, keys=keys))
         inputs = F.pad(inputs, pad=pad_size, mode=pad_mode, value=inferer.cval)
@@ -252,8 +256,12 @@ def _stride_aligned_sliding_window_inference(
         else:
             extra_pad.extend([0, 0])
     if any(extra_pad):
-        if pad_mode == PytorchPadMode.REFLECT and any(
-            extra_pad[2 * (num_spatial_dims - 1 - d) + 1] >= padded_size[d] for d in range(num_spatial_dims)
+        if (
+            pad_mode == PytorchPadMode.REFLECT
+            and any(extra_pad[2 * (num_spatial_dims - 1 - d) + 1] >= padded_size[d] for d in range(num_spatial_dims))
+        ) or (
+            pad_mode == PytorchPadMode.CIRCULAR
+            and any(extra_pad[2 * (num_spatial_dims - 1 - d) + 1] > padded_size[d] for d in range(num_spatial_dims))
         ):
             return list(inferer(images, _network_sequence_output, network, keys=keys))
         inputs = F.pad(inputs, pad=extra_pad, mode=pad_mode, value=inferer.cval)

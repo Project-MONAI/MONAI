@@ -92,6 +92,35 @@ class TestPredictWithInfererAlignment(unittest.TestCase):
         mock_call.assert_called_once()
         self.assertEqual(out["cls"][0].shape, (1, 1, 2, 2))
 
+    def test_circular_padding_exceeding_input_falls_back(self):
+        net = _StrideNet2D().eval()
+        images = torch.zeros(1, 1, 8, 40)
+        inferer = SlidingWindowInferer(roi_size=(8, 96), padding_mode="circular", overlap=0.25)
+        with patch.object(SlidingWindowInferer, "__call__", wraps=inferer.__call__) as mock_call:
+            out = predict_with_inferer(images, net, keys=["cls", "box_reg"], inferer=inferer)
+        mock_call.assert_called_once()
+        self.assertEqual(out["cls"][0].shape, (1, 1, 1, 4))
+
+    def test_anchor_cache_invalidated_when_feature_map_shape_changes(self):
+        class _CeilPoolNet(torch.nn.Module):
+            spatial_dims, num_classes, num_anchors, size_divisible = 2, 1, 1, 1
+            cls_key, box_reg_key = "cls", "box_reg"
+
+            def forward(self, x: torch.Tensor) -> dict[str, torch.Tensor]:
+                score = torch.nn.functional.avg_pool2d(x, 8, ceil_mode=True)
+                return {"cls": score, "box_reg": torch.zeros_like(score).repeat(1, 4, 1, 1)}
+
+        detector = RetinaNetDetector(_CeilPoolNet(), AnchorGeneratorWithAnchorShape((1,), ((2, 2),))).eval()
+        detector.set_box_selector_parameters(score_thresh=0.0, apply_sigmoid=False)
+        detector.set_sliding_window_inferer(roi_size=(16, 16), overlap=0.0)
+        image = torch.ones(1, 14, 14)
+
+        direct_out = detector([image], use_inferer=False)
+        inferer_out = detector([image], use_inferer=True)
+
+        self.assertEqual(len(direct_out[0]["boxes"]), 4)
+        self.assertEqual(len(inferer_out[0]["boxes"]), 1)
+
     def test_batch_dependent_network_keeps_sw_batch_size(self):
         class _BatchNormStrideNet(torch.nn.Module):
             def __init__(self):
