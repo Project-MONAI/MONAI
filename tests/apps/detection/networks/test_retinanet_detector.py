@@ -124,6 +124,13 @@ class PoolingNetwork(torch.nn.Module):
     cls_key, box_reg_key = "cls", "box_reg"
 
     def forward(self, images):
+        """
+        Args:
+            images: batch of 2D images with one channel.
+
+        Returns:
+            classification and box regression maps, each a list with strides 4 and 8.
+        """
         scores = [torch.nn.functional.avg_pool2d(images, stride) for stride in (4, 8)]
         return {self.cls_key: scores, self.box_reg_key: [torch.zeros_like(s).repeat(1, 4, 1, 1) for s in scores]}
 
@@ -131,7 +138,13 @@ class PoolingNetwork(torch.nn.Module):
 class TestRetinaNetDetectorSlidingWindow(unittest.TestCase):
     @parameterized.expand(TEST_CASES_SLIDING_WINDOW)
     def test_boxes_match_whole_image(self, spatial_size, roi_size):
-        """The sliding window must not move the boxes that the network gives for the whole image."""
+        """
+        The sliding window must not move the boxes that the network gives for the whole image.
+
+        Args:
+            spatial_size: spatial size of the image.
+            roi_size: size of the sliding window.
+        """
         image = torch.zeros(1, *spatial_size)
         for start in range(0, spatial_size[1], 24):
             image[:, 8:16, start : start + 8] = 1.0

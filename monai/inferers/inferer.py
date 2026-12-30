@@ -766,7 +766,8 @@ class SliceInferer(SlidingWindowInferer):
 
     Note:
         ``roi_size`` in SliceInferer is expected to be a 2D tuple when a 3D volume is provided. This allows
-        sliding across slices along the 3D volume using a selected ``spatial_dim``.
+        sliding across slices along the 3D volume using a selected ``spatial_dim``. ``offset_divisible`` can be
+        a 2D tuple as well.
 
     """
 
@@ -774,6 +775,7 @@ class SliceInferer(SlidingWindowInferer):
         self.spatial_dim = spatial_dim
         super().__init__(*args, **kwargs)
         self.orig_roi_size = ensure_tuple(self.roi_size)
+        self.orig_offset_divisible = ensure_tuple(self.offset_divisible)
 
     def __call__(
         self,
@@ -799,6 +801,9 @@ class SliceInferer(SlidingWindowInferer):
         if len(self.orig_roi_size) == 2 and len(inputs.shape[2:]) == 3:
             self.roi_size = list(self.orig_roi_size)
             self.roi_size.insert(self.spatial_dim, 1)
+            if len(self.orig_offset_divisible) == 2:
+                self.offset_divisible = list(self.orig_offset_divisible)
+                self.offset_divisible.insert(self.spatial_dim, 1)
         else:
             raise RuntimeError(
                 f"Currently, only 2D `roi_size` ({self.orig_roi_size}) with 3D `inputs` tensor (shape={inputs.shape}) is supported."

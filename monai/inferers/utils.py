@@ -196,11 +196,13 @@ def sliding_window_inference(
     for k in range(len(inputs.shape) - 1, 1, -1):
         diff = max(roi_size[k - 2] - inputs.shape[k], 0)
         half = diff // 2
-        aligned = half // offset_divisible[k - 2] * offset_divisible[k - 2]
-        # coarse outputs can only be cropped by whole elements, so the padding before the image must cover whole elements,
-        # unless "reflect" would then have to pad more than the image size
-        if padding_mode != PytorchPadMode.REFLECT or diff - aligned < inputs.shape[k]:
-            half = aligned
+        if diff > 0:
+            # coarse outputs can only be cropped by whole elements, so the padding before the image must cover whole
+            # elements, unless the padding after it would then be larger than the mode allows for this image size
+            aligned = half // offset_divisible[k - 2] * offset_divisible[k - 2]
+            pad_limits = {PytorchPadMode.REFLECT: inputs.shape[k] - 1, PytorchPadMode.CIRCULAR: inputs.shape[k]}
+            if diff - aligned <= pad_limits.get(look_up_option(padding_mode, PytorchPadMode), diff):
+                half = aligned
         pad_size.extend([half, diff - half])
     if any(pad_size):
         inputs = F.pad(inputs, pad=pad_size, mode=look_up_option(padding_mode, PytorchPadMode), value=cval)
