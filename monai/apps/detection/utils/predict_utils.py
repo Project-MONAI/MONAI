@@ -150,7 +150,7 @@ def predict_with_inferer(
     """
     if inferer is None:
         raise ValueError("Please set inferer as a monai.inferers.inferer.SlidingWindowInferer(*)")
-    if isinstance(inferer, SlidingWindowInferer) and not inferer.buffer_steps and not inferer.with_coord:
+    if type(inferer) is SlidingWindowInferer and not inferer.buffer_steps and not inferer.with_coord:
         head_outputs_sequence = _stride_aligned_sliding_window_inference(images, network, keys, inferer)
     else:
         head_outputs_sequence = inferer(images, _network_sequence_output, network, keys=keys)
@@ -205,12 +205,30 @@ def _stride_aligned_sliding_window_inference(
     for d in range(num_spatial_dims - 1, -1, -1):
         pad_size.extend([0, max(roi_size[d] - image_size_[d], 0)])
     if any(pad_size):
+        # PyTorch reflect padding requires each pad extent < input dimension.
+        if pad_mode == PytorchPadMode.REFLECT and any(
+            pad_size[2 * (num_spatial_dims - 1 - d) + 1] >= image_size_[d] for d in range(num_spatial_dims)
+        ):
+            return list(inferer(images, _network_sequence_output, network, keys=keys))
         inputs = F.pad(inputs, pad=pad_size, mode=pad_mode, value=inferer.cval)
     padded_size = tuple(inputs.shape[2:])
 
-    # Probe window 0 (always at origin) once to discover exact output strides.
-    first_slice = tuple(slice(0, r) for r in roi_size)
-    first_win = inputs[(slice(0, 1), slice(None), *first_slice)].to(sw_device)
+    # Compute initial slices matching SlidingWindowInferer so the first forward
+    # keeps full sw_batch_size grouping (important for batch-dependent layers).
+    initial_interval = tuple(
+        int(roi_size[d]) if roi_size[d] == padded_size[d] else max(1, int(roi_size[d] * (1 - overlap[d])))
+        for d in range(num_spatial_dims)
+    )
+    initial_slices = dense_patch_slices(padded_size, roi_size, initial_interval, return_slice=True)
+    initial_jobs = [(b, w) for b in range(batch_size) for w in range(len(initial_slices))]
+    sw_batch_size = inferer.sw_batch_size
+    first_jobs = initial_jobs[:sw_batch_size]
+    first_win_slices = [(slice(b, b + 1), slice(None), *initial_slices[w]) for b, w in first_jobs]
+    first_win = (
+        torch.cat([inputs[ws] for ws in first_win_slices]).to(sw_device)
+        if len(first_win_slices) > 1
+        else inputs[first_win_slices[0]].to(sw_device)
+    )
     first_out = _network_sequence_output(first_win, network, keys=keys)
 
     strides: list[tuple[int, ...]] = []
@@ -221,7 +239,7 @@ def _stride_aligned_sliding_window_inference(
         strides.append(tuple(r // o for r, o in zip(roi_size, out_shape)))
 
     lcm_stride = tuple(math.lcm(*(s[d] for s in strides)) for d in range(num_spatial_dims))
-    if any(lcm_stride[d] > roi_size[d] for d in range(num_spatial_dims)):
+    if any(lcm_stride[d] > roi_size[d] or image_size_[d] < lcm_stride[d] for d in range(num_spatial_dims)):
         return list(inferer(images, _network_sequence_output, network, keys=keys))
 
     # Right-pad axes longer than roi_size so (padded_size - roi_size) is also
@@ -234,18 +252,22 @@ def _stride_aligned_sliding_window_inference(
         else:
             extra_pad.extend([0, 0])
     if any(extra_pad):
+        if pad_mode == PytorchPadMode.REFLECT and any(
+            extra_pad[2 * (num_spatial_dims - 1 - d) + 1] >= padded_size[d] for d in range(num_spatial_dims)
+        ):
+            return list(inferer(images, _network_sequence_output, network, keys=keys))
         inputs = F.pad(inputs, pad=extra_pad, mode=pad_mode, value=inferer.cval)
         padded_size = tuple(inputs.shape[2:])
 
-    scan_interval = []
-    for d in range(num_spatial_dims):
-        if roi_size[d] == padded_size[d]:
-            scan_interval.append(int(roi_size[d]))
-        else:
-            raw_step = int(roi_size[d] * (1 - overlap[d]))
-            scan_interval.append(max(lcm_stride[d], (raw_step // lcm_stride[d]) * lcm_stride[d]))
-
-    slices = dense_patch_slices(padded_size, roi_size, tuple(scan_interval), return_slice=True)
+    scan_interval = tuple(
+        (
+            int(roi_size[d])
+            if roi_size[d] == padded_size[d]
+            else max(lcm_stride[d], (int(roi_size[d] * (1 - overlap[d])) // lcm_stride[d]) * lcm_stride[d])
+        )
+        for d in range(num_spatial_dims)
+    )
+    slices = dense_patch_slices(padded_size, roi_size, scan_interval, return_slice=True)
     num_win = len(slices)
     all_jobs = [(b, w) for b in range(batch_size) for w in range(num_win)]
 
@@ -262,6 +284,15 @@ def _stride_aligned_sliding_window_inference(
     if importance_map.ndim == num_spatial_dims:
         importance_map = importance_map[None, None]
     importance_map = importance_map.to(dtype=compute_dtype, device=sw_device)
+
+    reuse_first_batch = (
+        not any(extra_pad)
+        and len(first_jobs) == min(sw_batch_size, len(all_jobs))
+        and all(
+            b == ab and initial_slices[w] == slices[aw]
+            for (b, w), (ab, aw) in zip(first_jobs, all_jobs[: len(first_jobs)])
+        )
+    )
 
     output_list: list[Tensor] = []
     count_map_list: list[Tensor] = []
@@ -285,12 +316,14 @@ def _stride_aligned_sliding_window_inference(
             count_map[(slice(None), slice(None), *sl_scaled)] += w_t_dev
         count_map_list.append(count_map)
 
-        # Reuse the already-computed window 0 for batch item 0.
-        sl0_scaled = tuple(slice(0, seg_shape[d]) for d in range(num_spatial_dims))
-        output_list[ss][(slice(0, 1), slice(None), *sl0_scaled)] += (out_t * w_t).to(device)
+        if reuse_first_batch:
+            weighted = (out_t * w_t).to(device)
+            for idx, (b, w) in enumerate(all_jobs[: len(first_jobs)]):
+                sl = slices[w]
+                sl_scaled = tuple(slice(sl[d].start // s_ss[d], sl[d].stop // s_ss[d]) for d in range(num_spatial_dims))
+                output_list[ss][(slice(b, b + 1), slice(None), *sl_scaled)] += weighted[idx : idx + 1]
 
-    remaining_jobs = all_jobs[1:]
-    sw_batch_size = inferer.sw_batch_size
+    remaining_jobs = all_jobs[len(first_jobs) :] if reuse_first_batch else all_jobs
     ranges = range(0, len(remaining_jobs), sw_batch_size)
     for start_idx in tqdm(ranges) if inferer.progress else ranges:
         batch_jobs = remaining_jobs[start_idx : start_idx + sw_batch_size]
@@ -311,7 +344,8 @@ def _stride_aligned_sliding_window_inference(
     for ss in range(len(output_list)):
         s_ss = strides[ss]
         output_list[ss] /= count_map_list[ss]
-        final_slicing = tuple(slice(0, int(round(image_size_[d] / s_ss[d]))) for d in range(num_spatial_dims))
+        # Floor division keeps output grid consistent with anchor stride inference.
+        final_slicing = tuple(slice(0, image_size_[d] // s_ss[d]) for d in range(num_spatial_dims))
         output_list[ss] = output_list[ss][(slice(None), slice(None), *final_slicing)]
 
     dst = temp_meta if temp_meta is not None else images
