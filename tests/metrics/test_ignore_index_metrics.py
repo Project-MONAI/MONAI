@@ -159,6 +159,32 @@ class TestIgnoreIndexMetrics(unittest.TestCase):
         self.assertEqual(iou[0, 0].item(), 1.0)
         torch.testing.assert_close(iou, dice, equal_nan=True)
 
+    def test_ignored_class_not_scored_when_ignore_empty_false(self):
+        """The ignored class must not enter the mean as an empty class."""
+
+        # 5 voxels, 4 one-hot classes; class 1 is ignored, background excluded,
+        # so the scored classes are 2 and 3 and class 1 comes first.
+        def encode(labels):
+            return torch.nn.functional.one_hot(torch.tensor([[labels]]), 4).movedim(-1, 1).float()
+
+        y = encode([0, 1, 2, 2, 3])
+        cases = [
+            # prediction, expected per-class Dice, expected mean Dice, expected mean IoU
+            ([0, 0, 2, 0, 3], [float("nan"), 2.0 / 3.0, 1.0], 5.0 / 6.0, 3.0 / 4.0),
+            ([1, 0, 2, 2, 3], [float("nan"), 1.0, 1.0], 1.0, 1.0),
+        ]
+        for labels, expected_dice, mean_dice, mean_iou in cases:
+            y_pred = encode(labels)
+            dice = DiceMetric(include_background=False, ignore_index=1, ignore_empty=False)
+            per_class = dice(y_pred, y)
+            torch.testing.assert_close(per_class, torch.tensor([expected_dice]), equal_nan=True)
+            self.assertAlmostEqual(dice.aggregate().item(), mean_dice, places=6)
+
+            iou = MeanIoU(include_background=False, ignore_index=1, ignore_empty=False)
+            per_class_iou = iou(y_pred, y)
+            self.assertTrue(torch.isnan(per_class_iou[0, 0]))
+            self.assertAlmostEqual(iou.aggregate().item(), mean_iou, places=6)
+
     @parameterized.expand([(background, sample) for background in (True, False) for sample in (True, False)])
     def test_confusion_matrix_excludes_ignored_voxels(self, include_background, compute_sample):
         """Exclude ignored-class voxels from counts and precision in both aggregation modes.
