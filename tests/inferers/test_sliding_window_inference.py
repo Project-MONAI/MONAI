@@ -45,6 +45,22 @@ TEST_CASES = [
     [(5, 3, 16, 15, 7), (4, 1, 7), 3, 0.25, "constant", torch.device("cpu:0")],  # 3D small roi
 ]
 
+# image shape, roi size, overlap, stride of the coarsest output
+_offset_cases = [
+    [(1, 1, 16, 136), (16, 48), 0.25, 8],  # scan interval of 36 is not a multiple of 8
+    [(1, 1, 16, 88), (16, 96), 0.25, 8],  # padding of 4 on each side, 4 / 8 rounds down
+    [(1, 1, 16, 72), (16, 96), 0.25, 8],  # padding of 12 on each side, 12 / 8 rounds up
+    [(2, 1, 32, 24, 40), (32, 32, 16), 0.3, (16, 8, 4)],  # both, with a different stride per dimension
+    [(1, 1, 16, 32), (16, 16), 0.75, 16],  # scan interval of 4 is smaller than the stride
+]
+OFFSET_DIVISIBLE_CASES = [[*case, mode] for case in _offset_cases for mode in ("constant", "gaussian")]
+# image shape, roi size, padding mode, offset_divisible
+OFFSET_DIVISIBLE_IDENTITY_CASES = [
+    [(1, 1, 16, 40), (16, 16), "constant", 0],  # non-positive values apply no rounding
+    [(1, 1, 12, 20), (4, 4), "constant", 8],  # window smaller than offset_divisible
+    [(1, 1, 16, 16), (16, 40), "reflect", 8],  # rounded padding of 8 and 16 would be too large for "reflect"
+]
+
 _devices = [["cpu", "cuda:0"]] if torch.cuda.is_available() else [["cpu"]]
 _windows = [
     [(2, 3, 10, 11), (7, 10), 0.8, 5],
@@ -371,6 +387,27 @@ class TestSlidingWindowInference(unittest.TestCase):
         )(inputs, compute_dict)
         for rr, _ in zip(result_dict, expected_dict):
             np.testing.assert_allclose(result_dict[rr].cpu().numpy(), expected_dict[rr], rtol=1e-4)
+
+    @parameterized.expand(OFFSET_DIVISIBLE_CASES)
+    def test_offset_divisible(self, image_shape, roi_size, overlap, stride, mode):
+        """Average pooling does not depend on the window, so stitching must give the same as pooling the whole image."""
+        spatial_dims = len(image_shape) - 2
+        pool = torch.nn.functional.avg_pool2d if spatial_dims == 2 else torch.nn.functional.avg_pool3d
+        half_stride = tuple(s // 2 for s in stride) if isinstance(stride, tuple) else stride // 2
+        inputs = torch.arange(np.prod(image_shape), dtype=torch.float32).reshape(image_shape)
+
+        def predictor(data):
+            return pool(data, half_stride), pool(data, stride)
+
+        inferer = SlidingWindowInferer(roi_size, 2, overlap, mode, offset_divisible=stride)
+        torch.testing.assert_close(inferer(inputs, predictor), predictor(inputs))
+
+    @parameterized.expand(OFFSET_DIVISIBLE_IDENTITY_CASES)
+    def test_offset_divisible_identity(self, image_shape, roi_size, padding_mode, offset_divisible):
+        """Every voxel must be covered whatever the rounding, so an identity predictor returns the image."""
+        inputs = torch.arange(np.prod(image_shape), dtype=torch.float32).reshape(image_shape)
+        inferer = SlidingWindowInferer(roi_size, padding_mode=padding_mode, offset_divisible=offset_divisible)
+        torch.testing.assert_close(inferer(inputs, lambda x: x.clone()), inputs)
 
     def test_strict_shape_validation(self):
         """Test strict shape validation to ensure inputs match roi_size dimensions."""

@@ -418,6 +418,7 @@ class RetinaNetDetector(nn.Module):
     ) -> None:
         """
         Define sliding window inferer and store it to self.inferer.
+        Windows are placed at multiples of ``self.size_divisible``, so that the stitched feature maps match the anchors.
         """
         self.inferer = SlidingWindowInferer(
             roi_size,
@@ -431,6 +432,7 @@ class RetinaNetDetector(nn.Module):
             device,
             progress,
             cache_roi_weight_map,
+            offset_divisible=self.size_divisible,
         )
 
     def set_box_selector_parameters(

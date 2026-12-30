@@ -91,6 +91,13 @@ TEST_CASES = [TEST_CASE_1, TEST_CASE_2, TEST_CASE_2_A]
 
 TEST_CASES_TS = [TEST_CASE_1]
 
+# image size, sliding window size, for a network with stride 8 and an overlap of 0.25
+TEST_CASES_SLIDING_WINDOW = [
+    [(16, 136), (16, 48)],  # scan interval of 36 is not a multiple of 8
+    [(16, 88), (16, 96)],  # image smaller than the window, padding of 4 on each side
+    [(16, 72), (16, 96)],  # image smaller than the window, padding of 12 on each side
+]
+
 
 class NaiveNetwork(torch.nn.Module):
     def __init__(self, spatial_dims, num_classes, **kwargs):
@@ -108,6 +115,38 @@ class NaiveNetwork(torch.nn.Module):
             -self.spatial_dims :
         ]
         return {self.cls_key: [torch.randn(out_cls_shape)], self.box_reg_key: [torch.randn(out_box_reg_shape)]}
+
+
+class PoolingNetwork(torch.nn.Module):
+    """Scores are the mean intensity of each cell and box regression is zero, so boxes are anchors on bright cells."""
+
+    spatial_dims, num_classes, num_anchors, size_divisible = 2, 1, 1, 8
+    cls_key, box_reg_key = "cls", "box_reg"
+
+    def forward(self, images):
+        scores = [torch.nn.functional.avg_pool2d(images, stride) for stride in (4, 8)]
+        return {self.cls_key: scores, self.box_reg_key: [torch.zeros_like(s).repeat(1, 4, 1, 1) for s in scores]}
+
+
+class TestRetinaNetDetectorSlidingWindow(unittest.TestCase):
+    @parameterized.expand(TEST_CASES_SLIDING_WINDOW)
+    def test_boxes_match_whole_image(self, spatial_size, roi_size):
+        """The sliding window must not move the boxes that the network gives for the whole image."""
+        image = torch.zeros(1, *spatial_size)
+        for start in range(0, spatial_size[1], 24):
+            image[:, 8:16, start : start + 8] = 1.0
+        anchor_generator = AnchorGeneratorWithAnchorShape(feature_map_scales=(1, 2), base_anchor_shapes=((4, 4),))
+        detector = RetinaNetDetector(network=PoolingNetwork(), anchor_generator=anchor_generator)
+        detector.set_box_selector_parameters(score_thresh=0.9, nms_thresh=0.5, apply_sigmoid=False)
+        detector.set_sliding_window_inferer(roi_size=roi_size, overlap=0.25)
+
+        with eval_mode(detector):
+            expected = detector([image], use_inferer=False)[0]
+            detector.anchors = None  # anchors are cached for images of the same size
+            result = detector([image], use_inferer=True)[0]
+        self.assertGreater(len(expected[detector.target_box_key]), 0)
+        torch.testing.assert_close(result[detector.target_box_key], expected[detector.target_box_key])
+        torch.testing.assert_close(result[detector.pred_score_key], expected[detector.pred_score_key])
 
 
 @unittest.skipUnless(has_torchvision, "Requires torchvision")

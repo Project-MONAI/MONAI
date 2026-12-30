@@ -493,6 +493,9 @@ class SlidingWindowInferer(Inferer):
             0 indicates the first spatial dimension. Default is -1, the last spatial dimension.
         with_coord: whether to pass the window coordinates to ``network``. Defaults to False.
             If True, the ``network``'s 2nd input argument should accept the window coordinates.
+        offset_divisible: round the scan interval and the padding before the image down to a multiple of this value.
+            Set it to the largest stride of the ``network``'s outputs if they are coarser than the input,
+            see also :py:func:`monai.inferers.sliding_window_inference`. Defaults to 1, which applies no rounding.
 
     Note:
         ``sw_batch_size`` denotes the max number of windows per network inference iteration,
@@ -517,6 +520,7 @@ class SlidingWindowInferer(Inferer):
         buffer_steps: int | None = None,
         buffer_dim: int = -1,
         with_coord: bool = False,
+        offset_divisible: Sequence[int] | int = 1,
     ) -> None:
         super().__init__()
         self.roi_size = roi_size
@@ -533,6 +537,7 @@ class SlidingWindowInferer(Inferer):
         self.buffer_steps = buffer_steps
         self.buffer_dim = buffer_dim
         self.with_coord = with_coord
+        self.offset_divisible = offset_divisible
 
         # compute_importance_map takes long time when computing on cpu. We thus
         # compute it once if it's static and then save it for future usage
@@ -602,6 +607,7 @@ class SlidingWindowInferer(Inferer):
             buffer_dim,
             self.with_coord,
             *args,
+            offset_divisible=self.offset_divisible,
             **kwargs,
         )
 
