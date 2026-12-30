@@ -581,9 +581,15 @@ class RetinaNetDetector(nn.Module):
               sized (B, sum(HW(D)A), self.num_classes). ``head_output_reshape[self.box_reg_key]`` is a Tensor
               sized (B, sum(HW(D)A), 2*self.spatial_dims)
         """
-        if (self.anchors is None) or (self.previous_image_shape != images.shape):
+        feature_map_shapes = tuple(x.shape[2:] for x in head_outputs[self.cls_key])
+        if (
+            (self.anchors is None)
+            or (self.previous_image_shape != images.shape)
+            or (getattr(self, "previous_feature_map_shapes", None) != feature_map_shapes)
+        ):
             self.anchors = self.anchor_generator(images, head_outputs[self.cls_key])  # List[Tensor], len = batchsize
             self.previous_image_shape = images.shape
+            self.previous_feature_map_shapes = feature_map_shapes
 
     def _reshape_maps(self, result_maps: list[Tensor]) -> Tensor:
         """
