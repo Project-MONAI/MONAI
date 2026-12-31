@@ -18,7 +18,7 @@ import torch
 from parameterized import parameterized
 
 from monai.data import DataLoader, Dataset, MetaTensor
-from monai.transforms import BatchInverseTransform, Compose, Lambdad, PadListDataCollate
+from monai.transforms import BatchInverseTransform, Compose, DivisiblePadd, Lambdad, PadListDataCollate
 from monai.transforms.traits import ReduceTrait
 
 # padded to (5, 4): covers no padding, and odd and even amounts of padding for odd and even sizes
@@ -64,6 +64,15 @@ class TestPadListDataCollate(unittest.TestCase):
         self.assertEqual(tuple(batch["img"].shape), (2, 1, 5, 4))
         self.assertTrue(torch.equal(batch["img"][0, :, :4, :4], torch.ones(1, 4, 4)))
         self.assertTrue(torch.equal(batch["img"][1, :, :5, :3], torch.full((1, 5, 3), 2.0)))
+
+    def test_compose_divisible_pad_then_collate(self):
+        dataset = Dataset([dict(sample) for sample in self.samples])
+        collate_fn = Compose([DivisiblePadd(keys="img", k=4), PadListDataCollate()])
+        batch = next(iter(DataLoader(dataset, batch_size=2, collate_fn=collate_fn, num_workers=0)))
+        # the channel dimension is kept, only the spatial dimensions are padded
+        self.assertEqual(tuple(batch["img"].shape), (2, 1, 8, 4))
+        self.assertEqual(batch["img"][0].sum().item(), 0)
+        self.assertEqual(batch["img"][1].sum().item(), 15)
 
     @parameterized.expand(INVERSE_CASES)
     def test_batch_inverse_restores_samples(self, method, use_compose):

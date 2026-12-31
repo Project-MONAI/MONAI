@@ -59,7 +59,10 @@ class PadListDataCollate(InvertibleTransform, ReduceTrait):
 
     This transform implements :py:class:`~monai.transforms.ReduceTrait`, so :py:class:`~monai.transforms.Compose`
     applies it to the whole batch sequence instead of mapping it over each sample. That allows
-    ``Compose([PadListDataCollate(), ...])`` to be used as a ``DataLoader`` ``collate_fn``.
+    ``Compose([..., PadListDataCollate()])`` to be used as a ``DataLoader`` ``collate_fn``. Place sample-level
+    transforms before this one, for example ``Compose([DivisiblePadd("img", k=4), PadListDataCollate()])``.
+    Any transform placed after it receives the collated batch and must handle the leading batch dimension:
+    a sample-level spatial transform would treat the channel dimension as a spatial one.
 
     Args:
         method: padding method (see :py:class:`monai.transforms.SpatialPad`)
