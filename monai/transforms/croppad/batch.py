@@ -22,7 +22,7 @@ import torch
 
 from monai.data.meta_tensor import MetaTensor
 from monai.data.utils import list_data_collate
-from monai.transforms.croppad.array import CenterSpatialCrop, SpatialPad
+from monai.transforms.croppad.array import CenterSpatialCrop, SpatialCrop, SpatialPad
 from monai.transforms.inverse import InvertibleTransform
 from monai.transforms.traits import ReduceTrait
 from monai.utils.enums import Method, PytorchPadMode, TraceKeys
@@ -136,7 +136,17 @@ class PadListDataCollate(InvertibleTransform, ReduceTrait):
                 continue
             if transforms[-1].get(TraceKeys.CLASS_NAME) == PadListDataCollate.__name__:
                 xform = transforms.pop()
-                cropping = CenterSpatialCrop(xform.get(TraceKeys.ORIG_SIZE, -1))
+                orig_size = xform.get(TraceKeys.ORIG_SIZE, -1)
+                # the padding applied by `SpatialPad` is recorded in the extra info of its own transform info
+                pad_info = xform.get(TraceKeys.EXTRA_INFO, {}).get(TraceKeys.EXTRA_INFO, {})
+                cropping: CenterSpatialCrop | SpatialCrop
+                if "padded" in pad_info:
+                    # a center crop may be shifted relative to the padding, so crop from the recorded offsets
+                    roi_start = [int(before) for before, _ in pad_info["padded"][1:]]
+                    roi_end = [start + int(size) for start, size in zip(roi_start, orig_size)]
+                    cropping = SpatialCrop(roi_start=roi_start, roi_end=roi_end)
+                else:
+                    cropping = CenterSpatialCrop(orig_size)  # fallback to image size
                 with cropping.trace_transform(False):
-                    d[key] = cropping(d[key])  # fallback to image size
+                    d[key] = cropping(d[key])
         return d

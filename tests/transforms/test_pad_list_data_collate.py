@@ -11,13 +11,19 @@
 
 from __future__ import annotations
 
+import math
 import unittest
 
 import torch
+from parameterized import parameterized
 
-from monai.data import DataLoader, Dataset
+from monai.data import DataLoader, Dataset, MetaTensor
 from monai.transforms import BatchInverseTransform, Compose, Lambdad, PadListDataCollate
 from monai.transforms.traits import ReduceTrait
+
+# padded to (5, 4): covers no padding, and odd and even amounts of padding for odd and even sizes
+INVERSE_SHAPES = [(1, 4, 4), (1, 5, 3), (1, 2, 1), (1, 3, 2)]
+INVERSE_CASES = [(method, use_compose) for method in ("symmetric", "end") for use_compose in (False, True)]
 
 
 class TestPadListDataCollate(unittest.TestCase):
@@ -59,21 +65,22 @@ class TestPadListDataCollate(unittest.TestCase):
         self.assertTrue(torch.equal(batch["img"][0, :, :4, :4], torch.ones(1, 4, 4)))
         self.assertTrue(torch.equal(batch["img"][1, :, :5, :3], torch.full((1, 5, 3), 2.0)))
 
-    def test_compose_collate_batch_inverse_restores_shapes(self):
-        inverted = []
-        for collate_fn in (
-            PadListDataCollate(mode="constant", constant_values=-1),
-            Compose([PadListDataCollate(mode="constant", constant_values=-1)]),
-        ):
-            dataset = Dataset([{"img": sample["img"].clone()} for sample in self.samples])
-            loader = DataLoader(dataset, batch_size=2, collate_fn=collate_fn, num_workers=0)
-            batch = next(iter(loader))
-            inverted.append(BatchInverseTransform(Compose([]), loader)(batch))
-        direct, composed = inverted
-        self.assertEqual(tuple(composed[0]["img"].shape), (1, 4, 4))
-        self.assertEqual(tuple(composed[1]["img"].shape), (1, 5, 3))
-        for direct_item, composed_item in zip(direct, composed):
-            torch.testing.assert_close(composed_item["img"], direct_item["img"])
+    @parameterized.expand(INVERSE_CASES)
+    def test_batch_inverse_restores_samples(self, method, use_compose):
+        # distinct values, so that a crop shifted by one voxel is detected
+        images = [torch.arange(1.0, 1.0 + math.prod(shape)).reshape(shape) for shape in INVERSE_SHAPES]
+        collate_fn = PadListDataCollate(method=method, mode="constant", constant_values=-1)
+        if use_compose:
+            collate_fn = Compose([collate_fn])
+        dataset = Dataset([{"img": MetaTensor(image.clone())} for image in images])
+        loader = DataLoader(dataset, batch_size=len(images), collate_fn=collate_fn, num_workers=0)
+        batch = next(iter(loader))
+        self.assertEqual(tuple(batch["img"].shape), (len(images), 1, 5, 4))
+        restored = BatchInverseTransform(Compose([]), loader)(batch)
+        self.assertEqual(len(restored), len(images))
+        for item, image in zip(restored, images):
+            torch.testing.assert_close(item["img"].as_tensor(), image)
+            torch.testing.assert_close(item["img"].affine, MetaTensor(image).affine)
 
 
 if __name__ == "__main__":
