@@ -1683,6 +1683,28 @@ class NrrdImage:
     header: dict
 
 
+_NRRD_RAS_SPACES = {
+    "right-anterior-superior",
+    "RAS",
+    "right-anterior-superior-time",
+    "RAST",
+    "3D-right-handed",
+    "3D_RIGHT_HANDED",
+    "3D-right-handed-time",
+    "3D_RIGHT_HANDED_TIME",
+}
+_NRRD_LPS_SPACES = {
+    "left-posterior-superior",
+    "LPS",
+    "left-posterior-superior-time",
+    "LPST",
+    "3D-left-handed",
+    "3D_LEFT_HANDED",
+    "3D-left-handed-time",
+    "3D_LEFT_HANDED_TIME",
+}
+
+
 @require_pkg(pkg_name="nrrd")
 class NrrdReader(ImageReader):
     """
@@ -1772,8 +1794,11 @@ class NrrdReader(ImageReader):
 
             if self.affine_lps_to_ras:
                 header = self._switch_lps_ras(header)
-            if header.get(MetaKeys.SPACE, "left-posterior-superior") == "left-posterior-superior":
+            space = header.get(MetaKeys.SPACE, "left-posterior-superior")
+            if space in _NRRD_LPS_SPACES:
                 header[MetaKeys.SPACE] = SpaceKeys.LPS  # assuming LPS if not specified
+            elif space in _NRRD_RAS_SPACES:
+                header[MetaKeys.SPACE] = SpaceKeys.RAS
 
             header[MetaKeys.AFFINE] = header[MetaKeys.ORIGINAL_AFFINE].copy()
             header[MetaKeys.SPATIAL_SHAPE] = header["sizes"].copy()
@@ -1822,7 +1847,7 @@ class NrrdReader(ImageReader):
             header: The image metadata as dict
 
         """
-        if "space" not in header or header["space"] == "left-posterior-superior":
+        if "space" not in header or header["space"] in _NRRD_LPS_SPACES:
             header[MetaKeys.ORIGINAL_AFFINE] = orientation_ras_lps(header[MetaKeys.ORIGINAL_AFFINE])
             header[MetaKeys.SPACE] = SpaceKeys.RAS
         return header

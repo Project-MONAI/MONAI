@@ -648,7 +648,7 @@ class Orientation(InvertibleTransform, LazyTransform):
             if (
                 self.labels is None
                 and "space" in data_array.meta
-                and SpaceKeys(data_array.meta["space"]) == SpaceKeys.LPS
+                and look_up_option(data_array.meta["space"], SpaceKeys) == SpaceKeys.LPS
             ):
                 labels = (("R", "L"), ("A", "P"), ("I", "S"))  # value for LPS
 
@@ -690,7 +690,7 @@ class Orientation(InvertibleTransform, LazyTransform):
             isinstance(data, MetaTensor)
             and self.labels is None
             and "space" in data.meta
-            and SpaceKeys(data.meta["space"]) == SpaceKeys.LPS
+            and look_up_option(data.meta["space"], SpaceKeys) == SpaceKeys.LPS
         ):
             labels = (("R", "L"), ("A", "P"), ("I", "S"))  # value for LPS
 
