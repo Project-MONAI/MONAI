@@ -894,7 +894,115 @@ class PydicomReader(ImageReader):
 
         for i in np.unique(frame_seg_nums_arr) if not self.to_gpu else cp.unique(frame_seg_nums_arr):
             indices = np.where(frame_seg_nums_arr == i)[0] if not self.to_gpu else cp.where(frame_seg_nums_arr == i)[0]
-            yield (array_data[indices, ...], seg_descriptions[i])
+            yield (indices, array_data[indices, ...], seg_descriptions[i])
+
+    def _get_seg_slices(self, img, filename):
+        """
+        Get the slice of the output volume that each frame of the segmentation image belongs to.
+
+        Segments can have different numbers of frames, because frames without any labeled pixel are usually left out,
+        so the slice has to be computed from the `ImagePositionPatient` of the frame.
+
+        Args:
+            img: a Pydicom dataset object that has attribute "SegmentSequence".
+            filename: the file path of the image.
+
+        Returns:
+            the slice index of each frame, the number of slices, and the metadata to compute the affine matrix from.
+            None if no frame has a position, or no frame has an orientation, in the patient coordinate system.
+
+        Raises:
+            ValueError: when only some frames have a position or an orientation, when the orientation is not valid, or
+                when the frames differ in orientation or pixel spacing.
+            ValueError: when the frames are not stacked along the slice direction, or the slices are not evenly spaced.
+            ValueError: when the volume needs too many slices.
+
+        """
+        frames = img.PerFrameFunctionalGroupsSequence
+        shared = getattr(img, "SharedFunctionalGroupsSequence", None)
+
+        def get_values(sequence, keyword):
+            """Get a value for each frame, from the group of the frame or from the group shared by all frames."""
+            items = [
+                getattr(f, sequence, None) or (getattr(shared[0], sequence, None) if shared else None) for f in frames
+            ]
+            return [getattr(item[0], keyword, None) if item else None for item in items]
+
+        orientations = get_values("PlaneOrientationSequence", "ImageOrientationPatient")
+        frame_positions = get_values("PlanePositionSequence", "ImagePositionPatient")
+        if not any(orientations) or not any(frame_positions):
+            return None
+        for name, values in (("orientation", orientations), ("position", frame_positions)):
+            if not all(values):
+                raise ValueError(f"dicom seg: {filename} has the {name} of only some frames.")
+
+        row_col = np.array(orientations[0], dtype=np.float64)
+        if not np.allclose(np.array(orientations, dtype=np.float64), row_col, atol=1e-4):
+            raise ValueError(f"dicom seg: {filename} has frames with different orientations.")
+        normal = np.cross(row_col[:3], row_col[3:])
+        norm = np.linalg.norm(normal)
+        if norm < 1e-3:
+            raise ValueError(f"dicom seg: {filename} has no valid orientation.")
+        normal /= norm
+
+        metadata = {"00200037": {"vr": "DS", "Value": row_col.tolist()}}
+        pixel_spacings = get_values("PixelMeasuresSequence", "PixelSpacing")
+        if any(pixel_spacings):
+            if not all(pixel_spacings) or not np.allclose(
+                np.array(pixel_spacings, dtype=np.float64), np.array(pixel_spacings[0], dtype=np.float64)
+            ):
+                raise ValueError(f"dicom seg: {filename} has frames with different pixel spacing.")
+            metadata["00280030"] = {"vr": "DS", "Value": [float(x) for x in pixel_spacings[0]]}
+
+        positions = np.array(frame_positions, dtype=np.float64)
+        offsets = positions - positions[0]
+        depths = offsets @ normal
+        max_error = 0.1  # mm
+        max_slices = 10000  # a wrong value in a small file must not create a huge volume
+        if np.abs(offsets - np.outer(depths, normal)).max() > max_error:
+            raise ValueError(f"dicom seg: {filename} has frames that are not stacked along the slice direction.")
+
+        # frames of different segments can be on the same slice with a small difference in the position, but the frames
+        # of one segment are on different slices
+        numbers = np.array(get_values("SegmentIdentificationSequence", "ReferencedSegmentNumber"), dtype=object)
+        segment_gaps = np.concatenate([np.diff(np.sort(depths[numbers == number])) for number in set(numbers)])
+        spacing = abs(float(get_values("PixelMeasuresSequence", "SpacingBetweenSlices")[0] or 0))
+        min_gap = segment_gaps.min() if len(segment_gaps) > 0 else np.inf
+        # all segments can skip the same slices, so the spacing in the file is tried before the smallest gap
+        candidates = [(spacing, min(spacing, min_gap))] if spacing > 0 else []
+        for declared, reference in [*candidates, (None, min_gap)]:
+            tolerance = min(max_error, 0.25 * reference)
+            levels = []
+            for depth in np.unique(depths):
+                if not levels or depth - levels[-1] > tolerance:
+                    levels.append(depth)
+            gaps = np.diff(levels)
+            # the spacing can be rounded, counting the slices in each gap keeps the error from adding up
+            counts = np.round(gaps / (declared or gaps.min(initial=np.inf))).astype(int)
+            index = np.append(0, np.cumsum(counts))
+            slices = index[np.searchsorted(levels, depths, side="right") - 1]
+            if len(levels) == 1:
+                break
+            step = (levels[-1] - levels[0]) / max(index[-1], 1)
+            error = np.abs(depths - levels[0] - slices * step).max()
+            # a declared spacing that does not fit the positions would add empty slices, 2% allows for rounding
+            if declared and abs(step - declared) > 0.02 * declared:
+                continue
+            if counts.min() > 0 and index[-1] < max_slices and error <= min(max_error, 0.25 * step):
+                break
+        else:
+            raise ValueError(
+                f"dicom seg: {filename} has slices that are not evenly spaced, or needs more than {max_slices} slices."
+            )
+
+        first, last = levels[0], levels[-1]
+        # keep the slice direction of the file
+        if len(levels) > 1 and slices[slices != slices[0]][0] < slices[0]:
+            slices, first, last = index[-1] - slices, last, first
+        metadata["00200032"] = {"vr": "DS", "Value": (positions[0] + first * normal).tolist()}
+        if len(levels) > 1:
+            metadata["lastImagePositionPatient"] = positions[0] + last * normal
+        return slices, int(index[-1]) + 1, metadata
 
     def _get_seg_data(self, img, filename):
         """
@@ -910,7 +1018,11 @@ class PydicomReader(ImageReader):
         n_classes = len(img.SegmentSequence)
         array_data = self._get_array_data(img, filename)
         spatial_shape = list(array_data.shape)
-        spatial_shape[0] = spatial_shape[0] // n_classes
+        frame_slices = self._get_seg_slices(img, filename) if hasattr(img, "PerFrameFunctionalGroupsSequence") else None
+        if frame_slices is None:
+            spatial_shape[0] = spatial_shape[0] // n_classes
+        else:
+            spatial_shape[0] = frame_slices[1]
 
         if self.label_dict is not None:
             metadata["labels"] = self.label_dict
@@ -925,13 +1037,19 @@ class PydicomReader(ImageReader):
             else:
                 all_segs = np.zeros([*spatial_shape, n_classes], dtype=array_data.dtype)
 
-        for i, (frames, description) in enumerate(self._get_frame_data(img, filename, array_data)):
+        for i, (indices, frames, description) in enumerate(self._get_frame_data(img, filename, array_data)):
             segment_label = getattr(description, "SegmentLabel", f"label_{i}")
             class_name = getattr(description, "SegmentDescription", segment_label)
             if class_name not in metadata["labels"].keys():
                 metadata["labels"][class_name] = i
             class_num = metadata["labels"][class_name]
-            all_segs[..., class_num] = frames
+            if frame_slices is None:
+                all_segs[..., class_num] = frames
+                continue
+            frame_index = frame_slices[0][indices.get() if self.to_gpu else indices]
+            if len(np.unique(frame_index)) != len(frame_index):
+                raise ValueError(f"dicom seg: {filename} has two frames of '{class_name}' at the same position.")
+            all_segs[frame_index, ..., class_num] = frames
 
         all_segs = all_segs.transpose([1, 2, 0, 3])
         metadata[MetaKeys.SPATIAL_SHAPE] = all_segs.shape[:-1]
@@ -970,6 +1088,9 @@ class PydicomReader(ImageReader):
                     ]["Value"]
             if self.prune_metadata:
                 metadata.pop("52009230")
+
+        if frame_slices is not None:
+            metadata.update(frame_slices[2])
 
         return all_segs, metadata
 
