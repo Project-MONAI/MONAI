@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import re
+import warnings
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
@@ -200,7 +201,10 @@ class ResNet(nn.Module):
         spatial_dims: number of spatial dimensions of the input image.
         n_input_channels: number of input channels for first convolutional layer.
         conv1_t_size: size of first convolution layer, determines kernel and padding.
-        conv1_t_stride: stride of first convolution layer.
+        conv1_t_stride: stride of first convolution layer. The default is 1.
+            MedicalNet pretrained weights were trained with stride 2; the
+            ``resnet10``--``resnet200`` constructors use that stride when
+            ``pretrained=True`` and this argument is omitted.
         no_max_pool: bool argument to determine if to use maxpool layer.
         shortcut_type: which downsample block to use. Options are 'A', 'B', default to 'B'.
             - 'A': using `self._downsample_basic_block`.
@@ -487,6 +491,18 @@ def _resnet(
     progress: bool,
     **kwargs: Any,
 ) -> ResNet:
+    # MedicalNet checkpoints use a first-convolution stride of 2. The MONAI
+    # default remains 1 for models trained from scratch, including checkpoints
+    # loaded from a local path.
+    if pretrained and not isinstance(pretrained, str):
+        if "conv1_t_stride" not in kwargs:
+            kwargs["conv1_t_stride"] = 2
+        elif any(stride != 2 for stride in ensure_tuple_rep(kwargs["conv1_t_stride"], kwargs.get("spatial_dims", 3))):
+            warnings.warn(
+                "MedicalNet pretrained weights were trained with conv1_t_stride=2, "
+                f"but conv1_t_stride={kwargs['conv1_t_stride']} was requested.",
+                stacklevel=3,
+            )
     model: ResNet = ResNet(block, layers, block_inplanes, **kwargs)
     if pretrained:
         device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -539,7 +555,8 @@ def resnet10(pretrained: bool = False, progress: bool = True, **kwargs: Any) -> 
     Pretraining from `Med3D: Transfer Learning for 3D Medical Image Analysis <https://arxiv.org/pdf/1904.00625.pdf>`_.
 
     Args:
-        pretrained (bool): If True, returns a model pre-trained on 23 medical datasets
+        pretrained (bool): If True, returns a model pre-trained on 23 medical datasets.
+            When ``conv1_t_stride`` is omitted, the MedicalNet stride of 2 is used.
         progress (bool): If True, displays a progress bar of the download to stderr
     """
     return _resnet("resnet10", ResNetBlock, [1, 1, 1, 1], get_inplanes(), pretrained, progress, **kwargs)
@@ -551,7 +568,8 @@ def resnet18(pretrained: bool = False, progress: bool = True, **kwargs: Any) -> 
     Pretraining from `Med3D: Transfer Learning for 3D Medical Image Analysis <https://arxiv.org/pdf/1904.00625.pdf>`_.
 
     Args:
-        pretrained (bool): If True, returns a model pre-trained on 23 medical datasets
+        pretrained (bool): If True, returns a model pre-trained on 23 medical datasets.
+            When ``conv1_t_stride`` is omitted, the MedicalNet stride of 2 is used.
         progress (bool): If True, displays a progress bar of the download to stderr
     """
     return _resnet("resnet18", ResNetBlock, [2, 2, 2, 2], get_inplanes(), pretrained, progress, **kwargs)
@@ -563,7 +581,8 @@ def resnet34(pretrained: bool = False, progress: bool = True, **kwargs: Any) -> 
     Pretraining from `Med3D: Transfer Learning for 3D Medical Image Analysis <https://arxiv.org/pdf/1904.00625.pdf>`_.
 
     Args:
-        pretrained (bool): If True, returns a model pre-trained on 23 medical datasets
+        pretrained (bool): If True, returns a model pre-trained on 23 medical datasets.
+            When ``conv1_t_stride`` is omitted, the MedicalNet stride of 2 is used.
         progress (bool): If True, displays a progress bar of the download to stderr
     """
     return _resnet("resnet34", ResNetBlock, [3, 4, 6, 3], get_inplanes(), pretrained, progress, **kwargs)
@@ -575,7 +594,8 @@ def resnet50(pretrained: bool = False, progress: bool = True, **kwargs: Any) -> 
     Pretraining from `Med3D: Transfer Learning for 3D Medical Image Analysis <https://arxiv.org/pdf/1904.00625.pdf>`_.
 
     Args:
-        pretrained (bool): If True, returns a model pre-trained on 23 medical datasets
+        pretrained (bool): If True, returns a model pre-trained on 23 medical datasets.
+            When ``conv1_t_stride`` is omitted, the MedicalNet stride of 2 is used.
         progress (bool): If True, displays a progress bar of the download to stderr
     """
     return _resnet("resnet50", ResNetBottleneck, [3, 4, 6, 3], get_inplanes(), pretrained, progress, **kwargs)
@@ -587,7 +607,8 @@ def resnet101(pretrained: bool = False, progress: bool = True, **kwargs: Any) ->
     Pretraining from `Med3D: Transfer Learning for 3D Medical Image Analysis <https://arxiv.org/pdf/1904.00625.pdf>`_.
 
     Args:
-        pretrained (bool): If True, returns a model pre-trained on 8 medical datasets
+        pretrained (bool): If True, returns a model pre-trained on 8 medical datasets.
+            When ``conv1_t_stride`` is omitted, the MedicalNet stride of 2 is used.
         progress (bool): If True, displays a progress bar of the download to stderr
     """
     return _resnet("resnet101", ResNetBottleneck, [3, 4, 23, 3], get_inplanes(), pretrained, progress, **kwargs)
@@ -599,7 +620,8 @@ def resnet152(pretrained: bool = False, progress: bool = True, **kwargs: Any) ->
     Pretraining from `Med3D: Transfer Learning for 3D Medical Image Analysis <https://arxiv.org/pdf/1904.00625.pdf>`_.
 
     Args:
-        pretrained (bool): If True, returns a model pre-trained on 8 medical datasets
+        pretrained (bool): If True, returns a model pre-trained on 8 medical datasets.
+            When ``conv1_t_stride`` is omitted, the MedicalNet stride of 2 is used.
         progress (bool): If True, displays a progress bar of the download to stderr
     """
     return _resnet("resnet152", ResNetBottleneck, [3, 8, 36, 3], get_inplanes(), pretrained, progress, **kwargs)
@@ -611,7 +633,8 @@ def resnet200(pretrained: bool = False, progress: bool = True, **kwargs: Any) ->
     Pretraining from `Med3D: Transfer Learning for 3D Medical Image Analysis <https://arxiv.org/pdf/1904.00625.pdf>`_.
 
     Args:
-        pretrained (bool): If True, returns a model pre-trained on 8 medical datasets
+        pretrained (bool): If True, returns a model pre-trained on 8 medical datasets.
+            When ``conv1_t_stride`` is omitted, the MedicalNet stride of 2 is used.
         progress (bool): If True, displays a progress bar of the download to stderr
     """
     return _resnet("resnet200", ResNetBottleneck, [3, 24, 36, 3], get_inplanes(), pretrained, progress, **kwargs)

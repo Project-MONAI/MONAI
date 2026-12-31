@@ -16,7 +16,9 @@ import os
 import re
 import sys
 import unittest
+import warnings
 from typing import TYPE_CHECKING
+from unittest import mock
 
 import torch
 from parameterized import parameterized
@@ -315,6 +317,39 @@ class TestResNet(unittest.TestCase):
         net = model(**input_param)
         test_data = torch.randn(input_shape)
         test_script_save(net, test_data)
+
+    def test_medicalnet_pretrained_defaults_to_stride_two(self):
+        bias_downsample, shortcut_type = get_medicalnet_pretrained_resnet_args(18)
+        kwargs = {
+            "spatial_dims": 3,
+            "n_input_channels": 1,
+            "feed_forward": False,
+            "shortcut_type": shortcut_type,
+            "bias_downsample": bias_downsample,
+            "num_classes": 2,
+        }
+        reference = resnet18(pretrained=False, conv1_t_stride=2, **kwargs)
+        with mock.patch(
+            "monai.networks.nets.resnet.get_pretrained_resnet_medicalnet", return_value=reference.state_dict()
+        ):
+            pretrained_net = resnet18(pretrained=True, **kwargs)
+        self.assertEqual(tuple(pretrained_net.conv1.stride), (2, 2, 2))
+
+        scratch_net = resnet18(pretrained=False, **kwargs)
+        self.assertEqual(tuple(scratch_net.conv1.stride), (1, 1, 1))
+
+        with mock.patch(
+            "monai.networks.nets.resnet.get_pretrained_resnet_medicalnet", return_value=reference.state_dict()
+        ):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                explicit_net = resnet18(pretrained=True, conv1_t_stride=1, **kwargs)
+        self.assertEqual(tuple(explicit_net.conv1.stride), (1, 1, 1))
+        self.assertTrue(any("conv1_t_stride=2" in str(item.message) for item in caught))
+
+        torch.save(scratch_net.state_dict(), self.tmp_ckpt_filename)
+        loaded = resnet18(pretrained=self.tmp_ckpt_filename, **kwargs)
+        self.assertEqual(tuple(loaded.conv1.stride), (1, 1, 1))
 
 
 @SkipIfNoModule("hf_hub_download")
