@@ -126,6 +126,7 @@ SEG_POSITION_CASES = [
     ["rounded_positions", [(1, round(i / 3, 2)) for i in range(120)], 1, 0.33, list(range(120)), 120],
     ["rounded_missing", [(1, round(i / 3, 2)) for i in EVEN_AND_LAST], 1, 0.33, EVEN_AND_LAST, 120],
     ["wrong_spacing", [(1, 0), (1, 2.5), (1, 5)], 1, 0.0001, [0, 1, 2], 3],
+    ["near_equal", [(1, 0), (1, 2.5), (1, 5), (2, 0.001), (2, 2.501), (2, 5.001)], 2, None, [0, 1, 2] * 2, 3],
     ["fine_resolution", [(1, 0), (1, 0.005), (1, 0.01)], 1, None, [0, 1, 2], 3],
 ]
 SEG_POSITION_ERRORS = [
@@ -195,7 +196,9 @@ class TestPydicomReaderSegmentationPosition(unittest.TestCase):
             data, metadata = reader.get_data(reader.read(path))
         return data, metadata, pixels, positions
 
-    def _check(self, frames, n_segments, spacing, slices, n_slices, orientation=(1, 0, 0, 0, 1, 0), change=None):
+    def _check(
+        self, frames, n_segments, spacing, slices, n_slices, orientation=(1, 0, 0, 0, 1, 0), change=None, atol=0.01
+    ):
         data, metadata, pixels, positions = self._load(frames, n_segments, spacing, orientation, change=change)
         self.assertEqual(data.shape, (6, 5, n_slices, n_segments))
         self.assertEqual(tuple(metadata[MetaKeys.SPATIAL_SHAPE]), (6, 5, n_slices))
@@ -204,9 +207,12 @@ class TestPydicomReaderSegmentationPosition(unittest.TestCase):
             expected[..., k, number - 1] = pixel.T
             # the first and the last pixel, with 1.5 mm between rows and 2 mm between columns
             last = position + 5 * 2.0 * np.array(orientation[:3]) + 4 * 1.5 * np.array(orientation[3:])
-            np.testing.assert_allclose((metadata[MetaKeys.AFFINE] @ [0, 0, k, 1])[:3], position, atol=0.01)
-            np.testing.assert_allclose((metadata[MetaKeys.AFFINE] @ [5, 4, k, 1])[:3], last, atol=0.01)
+            np.testing.assert_allclose((metadata[MetaKeys.AFFINE] @ [0, 0, k, 1])[:3], position, atol=atol)
+            np.testing.assert_allclose((metadata[MetaKeys.AFFINE] @ [5, 4, k, 1])[:3], last, atol=atol)
         np.testing.assert_array_equal(data, expected)
+
+    def test_near_equal_single_frames(self):
+        self._check([(1, 0), (2, 0.05), (3, 5)], 3, None, [0, 0, 1], 2, atol=0.1)
 
     @parameterized.expand(SEG_POSITION_CASES)
     def test_position(self, _, frames, n_segments, spacing, slices, n_slices):
@@ -242,6 +248,27 @@ class TestPydicomReaderSegmentationPosition(unittest.TestCase):
             plane.ImageOrientationPatient = [0, 1, 0, 0, 0, 1]
 
         with self.assertRaisesRegex(ValueError, "different orientations"):
+            self._load([(1, 0), (1, 2.5)], change=change)
+
+    @parameterized.expand([["position"], ["orientation"]])
+    def test_partly_missing_value(self, name):
+        def change(ds):
+            self._move_to_frames(ds)
+            group = ds.PerFrameFunctionalGroupsSequence[1]
+            if name == "position":
+                del group.PlanePositionSequence[0].ImagePositionPatient
+            else:
+                del group.PlaneOrientationSequence[0].ImageOrientationPatient
+
+        with self.assertRaisesRegex(ValueError, f"{name} of only some frames"):
+            self._load([(1, 0), (1, 2.5)], change=change)
+
+    def test_parallel_orientation(self):
+        def change(ds):
+            plane = ds.SharedFunctionalGroupsSequence[0].PlaneOrientationSequence[0]
+            plane.ImageOrientationPatient = [1, 0, 0, 1, 0, 0]
+
+        with self.assertRaisesRegex(ValueError, "no valid orientation"):
             self._load([(1, 0), (1, 2.5)], change=change)
 
     def test_different_pixel_spacing(self):
