@@ -127,6 +127,7 @@ SEG_POSITION_CASES = [
     ["rounded_missing", [(1, round(i / 3, 2)) for i in EVEN_AND_LAST], 1, 0.33, EVEN_AND_LAST, 120],
     ["wrong_spacing", [(1, 0), (1, 2.5), (1, 5)], 1, 0.0001, [0, 1, 2], 3],
     ["near_equal", [(1, 0), (1, 2.5), (1, 5), (2, 0.001), (2, 2.501), (2, 5.001)], 2, None, [0, 1, 2] * 2, 3],
+    ["sparse_fine_spacing", [(1, 0), (1, 1), (2, 0.05), (2, 1.05)], 2, 0.05, [0, 20, 1, 21], 22],
     ["fine_resolution", [(1, 0), (1, 0.005), (1, 0.01)], 1, None, [0, 1, 2], 3],
 ]
 SEG_POSITION_ERRORS = [
@@ -199,6 +200,19 @@ class TestPydicomReaderSegmentationPosition(unittest.TestCase):
     def _check(
         self, frames, n_segments, spacing, slices, n_slices, orientation=(1, 0, 0, 0, 1, 0), change=None, atol=0.01
     ):
+        """
+        Load a segmentation, and compare its voxels and affine matrix with the expected slices.
+
+        Args:
+            frames: the segment number and the position along the slice normal in mm, for each frame.
+            n_segments: the number of segments.
+            spacing: the value of `SpacingBetweenSlices`, or None to leave it out.
+            slices: the expected slice of each frame.
+            n_slices: the expected number of slices.
+            orientation: the value of `ImageOrientationPatient`.
+            change: a function that changes the dataset before it is saved.
+            atol: the allowed difference in position in mm.
+        """
         data, metadata, pixels, positions = self._load(frames, n_segments, spacing, orientation, change=change)
         self.assertEqual(data.shape, (6, 5, n_slices, n_segments))
         self.assertEqual(tuple(metadata[MetaKeys.SPATIAL_SHAPE]), (6, 5, n_slices))
@@ -212,10 +226,12 @@ class TestPydicomReaderSegmentationPosition(unittest.TestCase):
         np.testing.assert_array_equal(data, expected)
 
     def test_near_equal_single_frames(self):
+        """Frames of different segments that are 0.05 mm apart share a slice."""
         self._check([(1, 0), (2, 0.05), (3, 5)], 3, None, [0, 0, 1], 2, atol=0.1)
 
     @parameterized.expand(SEG_POSITION_CASES)
     def test_position(self, _, frames, n_segments, spacing, slices, n_slices):
+        """Frames are placed by position, also with missing slices and rounded values."""
         self._check(frames, n_segments, spacing, slices, n_slices)
 
     @parameterized.expand(
@@ -226,6 +242,7 @@ class TestPydicomReaderSegmentationPosition(unittest.TestCase):
         ]
     )
     def test_orientation(self, _, orientation):
+        """Positions are measured along the slice normal."""
         self._check([(1, 0), (1, 2.5), (2, 7.5)], 2, None, [0, 1, 3], 4, orientation)
 
     @staticmethod
@@ -238,11 +255,15 @@ class TestPydicomReaderSegmentationPosition(unittest.TestCase):
         del shared.PlaneOrientationSequence, shared.PixelMeasuresSequence
 
     def test_groups_per_frame(self):
+        """Orientation and pixel spacing are also read from the groups of the frames."""
         frames, orientation = [(1, 0), (1, 5), (2, 12.5)], (1, 0, 0, 0, 0.8, 0.6)
         self._check(frames, 2, 2.5, [0, 2, 5], 6, orientation, change=self._move_to_frames)
 
     def test_different_orientations(self):
+        """Frames with different orientations do not fit in one volume."""
+
         def change(ds):
+            """Turn the second frame."""
             self._move_to_frames(ds)
             plane = ds.PerFrameFunctionalGroupsSequence[1].PlaneOrientationSequence[0]
             plane.ImageOrientationPatient = [0, 1, 0, 0, 0, 1]
@@ -252,7 +273,10 @@ class TestPydicomReaderSegmentationPosition(unittest.TestCase):
 
     @parameterized.expand([["position"], ["orientation"]])
     def test_partly_missing_value(self, name):
+        """A frame without a position or an orientation cannot be placed next to frames that have one."""
+
         def change(ds):
+            """Remove the value from the second frame."""
             self._move_to_frames(ds)
             group = ds.PerFrameFunctionalGroupsSequence[1]
             if name == "position":
@@ -264,7 +288,10 @@ class TestPydicomReaderSegmentationPosition(unittest.TestCase):
             self._load([(1, 0), (1, 2.5)], change=change)
 
     def test_parallel_orientation(self):
+        """Parallel row and column directions have no slice normal."""
+
         def change(ds):
+            """Make the column direction equal to the row direction."""
             plane = ds.SharedFunctionalGroupsSequence[0].PlaneOrientationSequence[0]
             plane.ImageOrientationPatient = [1, 0, 0, 1, 0, 0]
 
@@ -272,7 +299,10 @@ class TestPydicomReaderSegmentationPosition(unittest.TestCase):
             self._load([(1, 0), (1, 2.5)], change=change)
 
     def test_different_pixel_spacing(self):
+        """Frames with different pixel spacing do not fit in one volume."""
+
         def change(ds):
+            """Double the pixel spacing of the second frame."""
             self._move_to_frames(ds)
             ds.PerFrameFunctionalGroupsSequence[1].PixelMeasuresSequence[0].PixelSpacing = [3.0, 4.0]
 
@@ -284,6 +314,7 @@ class TestPydicomReaderSegmentationPosition(unittest.TestCase):
         """The sequences can be present without the values, then frames stay in the order of the file."""
 
         def change(ds):
+            """Remove the value from all frames."""
             if name == "position":
                 for group in ds.PerFrameFunctionalGroupsSequence:
                     del group.PlanePositionSequence[0].ImagePositionPatient
@@ -296,6 +327,7 @@ class TestPydicomReaderSegmentationPosition(unittest.TestCase):
 
     @parameterized.expand(SEG_POSITION_ERRORS)
     def test_error(self, _, frames, shift, message):
+        """Positions that do not form an even stack raise an error."""
         with self.assertRaisesRegex(ValueError, message):
             self._load(frames, shift=shift)
 

@@ -911,6 +911,12 @@ class PydicomReader(ImageReader):
             the slice index of each frame, the number of slices, and the metadata to compute the affine matrix from.
             None if no frame has a position, or no frame has an orientation, in the patient coordinate system.
 
+        Raises:
+            ValueError: when only some frames have a position or an orientation, when the orientation is not valid, or
+                when the frames differ in orientation or pixel spacing.
+            ValueError: when the frames are not stacked along the slice direction, or the slices are not evenly spaced.
+            ValueError: when the volume needs too many slices.
+
         """
         frames = img.PerFrameFunctionalGroupsSequence
         shared = getattr(img, "SharedFunctionalGroupsSequence", None)
@@ -961,33 +967,30 @@ class PydicomReader(ImageReader):
         numbers = np.array(get_values("SegmentIdentificationSequence", "ReferencedSegmentNumber"), dtype=object)
         segment_gaps = np.concatenate([np.diff(np.sort(depths[numbers == number])) for number in set(numbers)])
         spacing = abs(float(get_values("PixelMeasuresSequence", "SpacingBetweenSlices")[0] or 0))
-        min_gap = segment_gaps.min() if len(segment_gaps) > 0 else spacing or np.inf
-        tolerance = min(max_error, 0.25 * min_gap)
-        levels = []
-        for depth in np.unique(depths):
-            if not levels or depth - levels[-1] > tolerance:
-                levels.append(depth)
-        levels = np.array(levels)
-        index = np.zeros(len(levels), dtype=int)
-        slices = np.zeros(len(frames), dtype=int)
-        if len(levels) > 1:
+        min_gap = segment_gaps.min() if len(segment_gaps) > 0 else np.inf
+        # all segments can skip the same slices, so the spacing in the file is tried before the smallest gap
+        candidates = [(spacing, min(spacing, min_gap))] if spacing > 0 else []
+        for step, reference in [*candidates, (None, min_gap)]:
+            tolerance = min(max_error, 0.25 * reference)
+            levels = []
+            for depth in np.unique(depths):
+                if not levels or depth - levels[-1] > tolerance:
+                    levels.append(depth)
             gaps = np.diff(levels)
-            # all segments can skip the same slices, so the spacing in the file is tried before the smallest gap
-            for step in (spacing, gaps.min()):
-                if step <= 0:
-                    continue
-                # the spacing can be rounded, counting the slices in each gap keeps the error from adding up
-                counts = np.round(gaps / step).astype(int)
-                index[1:] = np.cumsum(counts)
-                step = (levels[-1] - levels[0]) / max(index[-1], 1)
-                slices = index[np.searchsorted(levels, depths, side="right") - 1]
-                error = np.abs(depths - levels[0] - slices * step).max()
-                if counts.min() > 0 and index[-1] < max_slices and error <= min(max_error, 0.25 * step):
-                    break
-            else:
-                raise ValueError(
-                    f"dicom seg: {filename} has slices that are not evenly spaced, or needs more than {max_slices} slices."
-                )
+            # the spacing can be rounded, counting the slices in each gap keeps the error from adding up
+            counts = np.round(gaps / (step or gaps.min(initial=np.inf))).astype(int)
+            index = np.append(0, np.cumsum(counts))
+            slices = index[np.searchsorted(levels, depths, side="right") - 1]
+            if len(levels) == 1:
+                break
+            step = (levels[-1] - levels[0]) / max(index[-1], 1)
+            error = np.abs(depths - levels[0] - slices * step).max()
+            if counts.min() > 0 and index[-1] < max_slices and error <= min(max_error, 0.25 * step):
+                break
+        else:
+            raise ValueError(
+                f"dicom seg: {filename} has slices that are not evenly spaced, or needs more than {max_slices} slices."
+            )
 
         first, last = levels[0], levels[-1]
         # keep the slice direction of the file
