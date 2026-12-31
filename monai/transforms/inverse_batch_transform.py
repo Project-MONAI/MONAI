@@ -21,6 +21,7 @@ from torch.utils.data.dataloader import DataLoader as TorchDataLoader
 from monai.config import KeysCollection
 from monai.data.dataloader import DataLoader
 from monai.data.utils import decollate_batch, no_collation, pad_list_data_collate
+from monai.transforms.compose import Compose
 from monai.transforms.croppad.batch import PadListDataCollate
 from monai.transforms.inverse import InvertibleTransform
 from monai.transforms.transform import MapTransform, Transform
@@ -92,9 +93,7 @@ class BatchInverseTransform(Transform):
         self.detach = detach
         self.pad_batch = pad_batch
         self.fill_value = fill_value
-        self.pad_collation_used = loader.collate_fn.__doc__ == pad_list_data_collate.__doc__ or isinstance(
-            loader.collate_fn, PadListDataCollate
-        )
+        self.pad_collation_used = _uses_pad_collation(loader.collate_fn)
 
     def __call__(self, data: dict[str, Any]) -> Any:
         decollated_data = decollate_batch(data, detach=self.detach, pad=self.pad_batch, fill_value=self.fill_value)
@@ -160,3 +159,16 @@ class Decollated(MapTransform):
 
 
 DecollateD = DecollateDict = Decollated
+
+
+def _uses_pad_collation(collate_fn: Callable | None) -> bool:
+    """Return True if ``collate_fn`` pads variable-sized samples before collation."""
+    if collate_fn is None:
+        return False
+    if getattr(collate_fn, "__doc__", None) == pad_list_data_collate.__doc__:
+        return True
+    if isinstance(collate_fn, PadListDataCollate):
+        return True
+    if isinstance(collate_fn, Compose):
+        return any(_uses_pad_collation(transform) for transform in collate_fn.transforms)
+    return False
