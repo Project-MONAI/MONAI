@@ -1036,7 +1036,9 @@ def retinanet_resnet50_fpn_detector(
         returned_layers: returned layers to extract feature maps. Each returned layer should be in the range [1,4].
             len(returned_layers)+1 will be the number of extracted feature maps.
             There is an extra maxpooling layer LastLevelMaxPool() appended.
-        pretrained: If True, returns a backbone pre-trained on 23 medical datasets
+        pretrained: If True, returns a backbone pre-trained on 23 medical datasets. When ``conv1_t_stride`` is
+            omitted, the MedicalNet stride of 2 is used with a warning. Pass ``conv1_t_stride=1`` to rebuild
+            detectors trained with the previous default of 1.
         progress: If True, displays a progress bar of the download to stderr
 
     Return:

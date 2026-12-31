@@ -242,6 +242,22 @@ CASE_EXTRACT_FEATURES = [
     )
 ]
 
+MEDICALNET_KWARGS = {
+    "spatial_dims": 3,
+    "n_input_channels": 1,
+    "feed_forward": False,
+    "shortcut_type": "B",
+    "bias_downsample": False,
+}
+
+MEDICALNET_STRIDE_CASES = [  # overrides, expected stride, expected warning
+    [{}, (2, 2, 2), "pass conv1_t_stride=1 to rebuild"],
+    [{"conv1_t_stride": 2}, (2, 2, 2), None],
+    [{"conv1_t_stride": (2, 2, 2)}, (2, 2, 2), None],
+    [{"conv1_t_stride": 1}, (1, 1, 1), "conv1_t_stride=1 was requested"],
+    [{"conv1_t_stride": (2, 2, 1)}, (2, 2, 1), "conv1_t_stride=(2, 2, 1) was requested"],
+]
+
 
 class TestResNet(unittest.TestCase):
     def setUp(self):
@@ -318,38 +334,70 @@ class TestResNet(unittest.TestCase):
         test_data = torch.randn(input_shape)
         test_script_save(net, test_data)
 
-    def test_medicalnet_pretrained_defaults_to_stride_two(self):
-        bias_downsample, shortcut_type = get_medicalnet_pretrained_resnet_args(18)
-        kwargs = {
-            "spatial_dims": 3,
-            "n_input_channels": 1,
-            "feed_forward": False,
-            "shortcut_type": shortcut_type,
-            "bias_downsample": bias_downsample,
-            "num_classes": 2,
-        }
-        reference = resnet18(pretrained=False, conv1_t_stride=2, **kwargs)
-        with mock.patch(
-            "monai.networks.nets.resnet.get_pretrained_resnet_medicalnet", return_value=reference.state_dict()
-        ):
-            pretrained_net = resnet18(pretrained=True, **kwargs)
-        self.assertEqual(tuple(pretrained_net.conv1.stride), (2, 2, 2))
-
-        scratch_net = resnet18(pretrained=False, **kwargs)
-        self.assertEqual(tuple(scratch_net.conv1.stride), (1, 1, 1))
-
+    @staticmethod
+    def _build_medicalnet(**overrides):
+        """Build a `pretrained=True` model from fake MedicalNet weights, returning it with the stride warnings."""
+        reference = resnet10(conv1_t_stride=2, **MEDICALNET_KWARGS)
         with mock.patch(
             "monai.networks.nets.resnet.get_pretrained_resnet_medicalnet", return_value=reference.state_dict()
         ):
             with warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter("always")
-                explicit_net = resnet18(pretrained=True, conv1_t_stride=1, **kwargs)
-        self.assertEqual(tuple(explicit_net.conv1.stride), (1, 1, 1))
-        self.assertTrue(any("conv1_t_stride=2" in str(item.message) for item in caught))
+                net = resnet10(pretrained=True, **{**MEDICALNET_KWARGS, **overrides})
+        return net.eval(), [item for item in caught if "conv1_t_stride" in str(item.message)]
 
-        torch.save(scratch_net.state_dict(), self.tmp_ckpt_filename)
-        loaded = resnet18(pretrained=self.tmp_ckpt_filename, **kwargs)
+    @parameterized.expand(MEDICALNET_STRIDE_CASES)
+    def test_medicalnet_stride(self, overrides, expected_stride, expected_warning):
+        net, caught = self._build_medicalnet(**overrides)
+        self.assertEqual(tuple(net.conv1.stride), expected_stride)
+        if expected_warning is None:
+            self.assertEqual(caught, [])
+        else:
+            self.assertEqual(len(caught), 1)
+            self.assertIn(expected_warning, str(caught[0].message))
+            self.assertEqual(os.path.basename(caught[0].filename), os.path.basename(__file__))
+
+    def test_medicalnet_unsupported_args_do_not_warn_about_stride(self):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with self.assertRaises(NotImplementedError):
+                resnet10(pretrained=True, **{**MEDICALNET_KWARGS, "spatial_dims": 2})
+        self.assertFalse(any("conv1_t_stride" in str(item.message) for item in caught))
+
+    def test_non_medicalnet_models_keep_stride_one(self):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            scratch_net = resnet10(pretrained=False, **MEDICALNET_KWARGS)
+            torch.save(scratch_net.state_dict(), self.tmp_ckpt_filename)
+            loaded = resnet10(pretrained=self.tmp_ckpt_filename, **MEDICALNET_KWARGS)
+        self.assertEqual(tuple(scratch_net.conv1.stride), (1, 1, 1))
         self.assertEqual(tuple(loaded.conv1.stride), (1, 1, 1))
+        self.assertFalse(any("conv1_t_stride" in str(item.message) for item in caught))
+
+    def test_medicalnet_checkpoint_from_previous_default(self):
+        # before the default changed, `pretrained=True` built a model with stride 1
+        old_net, _ = self._build_medicalnet(conv1_t_stride=1)
+        test_data = torch.randn((1, 1, 32, 32, 32), generator=torch.Generator().manual_seed(0))
+        with torch.no_grad():
+            expected = old_net(test_data)
+
+            restored, _ = self._build_medicalnet(conv1_t_stride=1)
+            restored.load_state_dict(old_net.state_dict(), strict=True)
+            torch.testing.assert_close(restored(test_data), expected)
+
+            # omitting the stride loads cleanly but changes the outputs, so the warning is the only signal
+            changed, caught = self._build_medicalnet()
+            changed.load_state_dict(old_net.state_dict(), strict=True)
+            self.assertFalse(torch.allclose(changed(test_data), expected))
+            self.assertEqual(len(caught), 1)
+
+    def test_medicalnet_checkpoint_with_new_default(self):
+        net, _ = self._build_medicalnet()
+        torch.save(net.state_dict(), self.tmp_ckpt_filename)
+        test_data = torch.randn((1, 1, 32, 32, 32), generator=torch.Generator().manual_seed(0))
+        loaded = resnet10(pretrained=self.tmp_ckpt_filename, conv1_t_stride=2, **MEDICALNET_KWARGS).eval()
+        with torch.no_grad():
+            torch.testing.assert_close(loaded(test_data), net(test_data))
 
 
 @SkipIfNoModule("hf_hub_download")
