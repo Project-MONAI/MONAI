@@ -22,8 +22,9 @@ import torch
 
 from monai.data.meta_tensor import MetaTensor
 from monai.data.utils import list_data_collate
-from monai.transforms.croppad.array import CenterSpatialCrop, SpatialPad
+from monai.transforms.croppad.array import CenterSpatialCrop, SpatialCrop, SpatialPad
 from monai.transforms.inverse import InvertibleTransform
+from monai.transforms.traits import ReduceTrait
 from monai.utils.enums import Method, PytorchPadMode, TraceKeys
 
 __all__ = ["PadListDataCollate"]
@@ -41,7 +42,7 @@ def replace_element(to_replace, batch, idx, key_or_idx):
     return batch
 
 
-class PadListDataCollate(InvertibleTransform):
+class PadListDataCollate(InvertibleTransform, ReduceTrait):
     """
     Same as MONAI's ``list_data_collate``, except any tensors are centrally padded to match the shape of the biggest
     tensor in each dimension. This transform is useful if some of the applied transforms generate batch data of
@@ -55,6 +56,13 @@ class PadListDataCollate(InvertibleTransform):
     This means that `__call__` handles data as it comes out of a `DataLoader`, containing batch dimension. However, the
     `inverse` operates on dictionaries containing images of shape `C,H,W,[D]`. This asymmetry is necessary so that we can
     pass the inverse through multiprocessing.
+
+    This transform implements :py:class:`~monai.transforms.ReduceTrait`, so :py:class:`~monai.transforms.Compose`
+    applies it to the whole batch sequence instead of mapping it over each sample. That allows
+    ``Compose([..., PadListDataCollate()])`` to be used as a ``DataLoader`` ``collate_fn``. Place sample-level
+    transforms before this one, for example ``Compose([DivisiblePadd("img", k=4), PadListDataCollate()])``.
+    Any transform placed after it receives the collated batch and must handle the leading batch dimension:
+    a sample-level spatial transform would treat the channel dimension as a spatial one.
 
     Args:
         method: padding method (see :py:class:`monai.transforms.SpatialPad`)
@@ -131,7 +139,17 @@ class PadListDataCollate(InvertibleTransform):
                 continue
             if transforms[-1].get(TraceKeys.CLASS_NAME) == PadListDataCollate.__name__:
                 xform = transforms.pop()
-                cropping = CenterSpatialCrop(xform.get(TraceKeys.ORIG_SIZE, -1))
+                orig_size = xform.get(TraceKeys.ORIG_SIZE, -1)
+                # the padding applied by `SpatialPad` is recorded in the extra info of its own transform info
+                pad_info = xform.get(TraceKeys.EXTRA_INFO, {}).get(TraceKeys.EXTRA_INFO, {})
+                cropping: CenterSpatialCrop | SpatialCrop
+                if "padded" in pad_info:
+                    # a center crop may be shifted relative to the padding, so crop from the recorded offsets
+                    roi_start = [int(before) for before, _ in pad_info["padded"][1:]]
+                    roi_end = [start + int(size) for start, size in zip(roi_start, orig_size)]
+                    cropping = SpatialCrop(roi_start=roi_start, roi_end=roi_end)
+                else:
+                    cropping = CenterSpatialCrop(orig_size)  # fallback to image size
                 with cropping.trace_transform(False):
-                    d[key] = cropping(d[key])  # fallback to image size
+                    d[key] = cropping(d[key])
         return d
