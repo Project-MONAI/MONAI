@@ -931,46 +931,58 @@ class PydicomReader(ImageReader):
         if not np.allclose(np.array(orientations, dtype=np.float64), row_col, atol=1e-4):
             raise ValueError(f"dicom seg: {filename} has frames with different orientations.")
         normal = np.cross(row_col[:3], row_col[3:])
-        positions = np.array(frame_positions, dtype=np.float64)
+        norm = np.linalg.norm(normal)
+        if norm == 0:
+            return None
+        normal /= norm
+
         metadata = {"00200037": {"vr": "DS", "Value": row_col.tolist()}}
-        pixel_spacing = get_values("PixelMeasuresSequence", "PixelSpacing")[0]
-        if pixel_spacing:
-            metadata["00280030"] = {"vr": "DS", "Value": [float(x) for x in pixel_spacing]}
+        pixel_spacings = get_values("PixelMeasuresSequence", "PixelSpacing")
+        if any(pixel_spacings):
+            if not all(pixel_spacings) or not np.allclose(
+                np.array(pixel_spacings, dtype=np.float64), np.array(pixel_spacings[0], dtype=np.float64)
+            ):
+                raise ValueError(f"dicom seg: {filename} has frames with different pixel spacing.")
+            metadata["00280030"] = {"vr": "DS", "Value": [float(x) for x in pixel_spacings[0]]}
+
+        positions = np.array(frame_positions, dtype=np.float64)
         offsets = positions - positions[0]
         depths = offsets @ normal
-        tolerance = 0.01  # mm
-        if np.abs(offsets - np.outer(depths, normal)).max() > 10 * tolerance:
+        max_error = 0.1  # mm
+        if np.abs(offsets - np.outer(depths, normal)).max() > max_error:
             raise ValueError(f"dicom seg: {filename} has frames that are not stacked along the slice direction.")
 
-        gaps = np.diff(np.unique(depths))
-        gaps = gaps[gaps > tolerance]
-        if len(gaps) == 0:
-            metadata["00200032"] = {"vr": "DS", "Value": positions[0].tolist()}
-            return np.zeros(len(frames), dtype=int), 1, metadata
-        # keep the slice direction of the file: the first change of position gives the sign
-        sign = np.sign(depths[np.abs(depths) > tolerance][0])
-        # all segments can skip the same slices, so the spacing in the file comes first; it can be rounded, so the mean
-        # gap is next, which fits if no slice is missing; then the smallest gap
+        # frames of different segments can be on the same slice, with a small difference in the position
         spacing = abs(float(get_values("PixelMeasuresSequence", "SpacingBetweenSlices")[0] or 0))
-        for step in (spacing, gaps.mean(), gaps.min()):
-            if step <= tolerance:
-                continue
-            slices = np.round(depths / (sign * step)).astype(int)
-            farthest = np.abs(slices).argmax()
-            if slices[farthest] == 0:
-                continue
-            # refine the step over the whole range, so that rounding in the positions does not add up
-            step = depths[farthest] / slices[farthest]
-            # every position needs a slice of its own, close to where the file puts it
-            if len(np.unique(slices)) == len(gaps) + 1 and np.abs(depths - slices * step).max() <= 0.1 * abs(step):
-                break
-        else:
-            raise ValueError(f"dicom seg: {filename} has slices that are not evenly spaced.")
-        n_slices = int(np.ptp(slices)) + 1
-        origin = positions[0] + slices.min() * step * normal
-        metadata["00200032"] = {"vr": "DS", "Value": origin.tolist()}
-        metadata["lastImagePositionPatient"] = origin + (n_slices - 1) * step * normal
-        return slices - slices.min(), n_slices, metadata
+        tolerance = min(0.01, 0.1 * spacing) if spacing > 0 else 1e-4  # mm
+        levels = np.unique(depths)
+        levels = levels[np.append(True, np.diff(levels) > tolerance)]
+        index = np.zeros(len(levels), dtype=int)
+        if len(levels) > 1:
+            gaps = np.diff(levels)
+            # all segments can skip the same slices, so the spacing in the file is tried before the smallest gap
+            for step in (spacing, gaps.min()):
+                if step <= tolerance:
+                    continue
+                # the spacing can be rounded, counting the slices in each gap keeps the error from adding up
+                counts = np.round(gaps / step).astype(int)
+                index[1:] = np.cumsum(counts)
+                step = (levels[-1] - levels[0]) / max(index[-1], 1)
+                error = np.abs(levels - levels[0] - index * step).max()
+                if counts.min() > 0 and error <= min(max_error, 0.1 * step):
+                    break
+            else:
+                raise ValueError(f"dicom seg: {filename} has slices that are not evenly spaced.")
+
+        slices = index[np.searchsorted(levels, depths, side="right") - 1]
+        first, last = levels[0], levels[-1]
+        # keep the slice direction of the file
+        if len(levels) > 1 and depths[np.abs(depths) > tolerance][0] < 0:
+            slices, first, last = index[-1] - slices, last, first
+        metadata["00200032"] = {"vr": "DS", "Value": (positions[0] + first * normal).tolist()}
+        if len(levels) > 1:
+            metadata["lastImagePositionPatient"] = positions[0] + last * normal
+        return slices, int(index[-1]) + 1, metadata
 
     def _get_seg_data(self, img, filename):
         """

@@ -114,6 +114,7 @@ class TestPydicomReaderAffine(unittest.TestCase):
 
 # name, frames as (segment number, position along the slice normal in mm), number of segments, SpacingBetweenSlices,
 # expected slice of each frame, expected number of slices
+EVEN_AND_LAST = [*range(0, 120, 2), 119]
 SEG_POSITION_CASES = [
     ["same_slices", [(1, 0), (1, 2.5), (2, 0), (2, 2.5)], 2, None, [0, 1, 0, 1], 2],
     ["different_slices", [(1, 2.5), (1, 0), (2, 10), (2, 7.5)], 2, None, [3, 4, 0, 1], 5],
@@ -123,9 +124,12 @@ SEG_POSITION_CASES = [
     ["segment_without_frames", [(1, 0), (1, 2.5)], 2, None, [0, 1], 2],
     ["missing_in_all_segments", [(1, 0), (1, 5), (2, 12.5)], 2, 2.5, [0, 2, 5], 6],
     ["rounded_positions", [(1, round(i / 3, 2)) for i in range(120)], 1, 0.33, list(range(120)), 120],
+    ["rounded_missing", [(1, round(i / 3, 2)) for i in EVEN_AND_LAST], 1, 0.33, EVEN_AND_LAST, 120],
+    ["fine_resolution", [(1, 0), (1, 0.005), (1, 0.01)], 1, None, [0, 1, 2], 3],
 ]
 SEG_POSITION_ERRORS = [
     ["uneven_spacing", [(1, 0), (1, 2.5), (1, 6)], 0, "not evenly spaced"],
+    ["uneven_large_gaps", [(1, 0), (1, 75), (1, 165)], 0, "not evenly spaced"],
     ["same_position", [(1, 0), (1, 0), (1, 2.5)], 0, "at the same position"],
     ["not_stacked", [(1, 0), (1, 2.5)], 5, "not stacked"],
 ]
@@ -146,6 +150,7 @@ class TestPydicomReaderSegmentationPosition(unittest.TestCase):
         pixels = np.array([[(i + 1) >> bit & 1 for bit in range(30)] for i in range(len(frames))], dtype=np.uint8)
         pixels = pixels.reshape(-1, 5, 6)
         normal = np.cross(orientation[:3], orientation[3:])
+        normal = normal / np.linalg.norm(normal)
         positions = [self.ORIGIN + z * normal + [shift * i, 0, 0] for i, (_, z) in enumerate(frames)]
 
         meta = FileMetaDataset()
@@ -156,8 +161,10 @@ class TestPydicomReaderSegmentationPosition(unittest.TestCase):
         ds.SOPClassUID, ds.SOPInstanceUID = meta.MediaStorageSOPClassUID, meta.MediaStorageSOPInstanceUID
         ds.NumberOfFrames, ds.Rows, ds.Columns = pixels.shape
         ds.SamplesPerPixel, ds.PhotometricInterpretation = 1, "MONOCHROME2"
-        ds.BitsAllocated, ds.BitsStored, ds.HighBit, ds.PixelRepresentation = 8, 8, 7, 0
-        ds.PixelData = pixels.tobytes()
+        ds.SegmentationType = "BINARY"
+        ds.BitsAllocated, ds.BitsStored, ds.HighBit, ds.PixelRepresentation = 1, 1, 0, 0
+        packed = np.packbits(pixels, bitorder="little").tobytes()
+        ds.PixelData = packed + b"\0" * (len(packed) % 2)
         ds.SegmentSequence = [Dataset() for _ in range(n_segments)]
         for number, segment in enumerate(ds.SegmentSequence, 1):
             segment.SegmentNumber, segment.SegmentLabel = number, f"segment_{number}"
@@ -203,7 +210,13 @@ class TestPydicomReaderSegmentationPosition(unittest.TestCase):
     def test_position(self, _, frames, n_segments, spacing, slices, n_slices):
         self._check(frames, n_segments, spacing, slices, n_slices)
 
-    @parameterized.expand([["coronal", (1, 0, 0, 0, 0, -1)], ["oblique", (1, 0, 0, 0, 0.8, 0.6)]])
+    @parameterized.expand(
+        [
+            ["coronal", (1, 0, 0, 0, 0, -1)],
+            ["oblique", (1, 0, 0, 0, 0.8, 0.6)],
+            ["rounded_cosines", (1, 0, 0, 0, 0.71, 0.71)],
+        ]
+    )
     def test_orientation(self, _, orientation):
         self._check([(1, 0), (1, 2.5), (2, 7.5)], 2, None, [0, 1, 3], 4, orientation)
 
@@ -227,6 +240,14 @@ class TestPydicomReaderSegmentationPosition(unittest.TestCase):
             plane.ImageOrientationPatient = [0, 1, 0, 0, 0, 1]
 
         with self.assertRaisesRegex(ValueError, "different orientations"):
+            self._load([(1, 0), (1, 2.5)], change=change)
+
+    def test_different_pixel_spacing(self):
+        def change(ds):
+            self._move_to_frames(ds)
+            ds.PerFrameFunctionalGroupsSequence[1].PixelMeasuresSequence[0].PixelSpacing = [3.0, 4.0]
+
+        with self.assertRaisesRegex(ValueError, "different pixel spacing"):
             self._load([(1, 0), (1, 2.5)], change=change)
 
     @parameterized.expand([["position"], ["orientation"]])
