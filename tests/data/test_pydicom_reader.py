@@ -11,9 +11,12 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
 import unittest
 
 import numpy as np
+from parameterized import parameterized
 
 from monai.data import PydicomReader
 from monai.utils import MetaKeys
@@ -106,6 +109,102 @@ class TestPydicomReaderAffine(unittest.TestCase):
         }
         with self.assertRaisesRegex(ValueError, "not finite"):
             reader._get_affine(metadata, lps_to_ras=False)
+
+
+# name, frames as (segment number, position along the slice normal in mm), number of segments, SpacingBetweenSlices,
+# expected slice of each frame, expected number of slices
+SEG_POSITION_CASES = [
+    ["same_slices", [(1, 0), (1, 2.5), (2, 0), (2, 2.5)], 2, None, [0, 1, 0, 1], 2],
+    ["different_slices", [(1, 2.5), (1, 0), (2, 10), (2, 7.5)], 2, None, [3, 4, 0, 1], 5],
+    ["different_number_of_frames", [(1, 0), (1, 2.5), (1, 5), (2, 2.5)], 2, None, [0, 1, 2, 1], 3],
+    ["frames_not_in_order", [(1, 2.5), (2, 7.5), (1, 0), (2, 10)], 2, None, [1, 3, 0, 4], 5],
+    ["missing_slices", [(1, 0), (1, 2.5), (1, 10)], 1, None, [0, 1, 4], 5],
+    ["segment_without_frames", [(1, 0), (1, 2.5)], 2, None, [0, 1], 2],
+    ["missing_in_all_segments", [(1, 0), (1, 5), (2, 12.5)], 2, 2.5, [0, 2, 5], 6],
+    ["rounded_positions", [(1, round(i / 3, 2)) for i in range(120)], 1, 0.33, list(range(120)), 120],
+]
+SEG_POSITION_ERRORS = [
+    ["uneven_spacing", [(1, 0), (1, 2.5), (1, 6)], 0, "not evenly spaced"],
+    ["same_position", [(1, 0), (1, 0), (1, 2.5)], 0, "at the same position"],
+    ["not_stacked", [(1, 0), (1, 2.5)], 5, "not stacked"],
+]
+
+
+@SkipIfNoModule("pydicom")
+class TestPydicomReaderSegmentationPosition(unittest.TestCase):
+    """Each frame of a segmentation belongs to the slice given by its ImagePositionPatient."""
+
+    ORIGIN = np.array([-20.0, 30.0, 40.0])
+
+    def _load(self, frames, n_segments=1, spacing=None, orientation=(1, 0, 0, 0, 1, 0), shift=0):
+        """Write a segmentation with a different mask in each frame, and load it."""
+        from pydicom.dataset import Dataset, FileDataset, FileMetaDataset
+        from pydicom.uid import ExplicitVRLittleEndian, SegmentationStorage, generate_uid
+
+        # the frame number as bits, so that no two frames are alike
+        pixels = np.array([[(i + 1) >> bit & 1 for bit in range(30)] for i in range(len(frames))], dtype=np.uint8)
+        pixels = pixels.reshape(-1, 5, 6)
+        normal = np.cross(orientation[:3], orientation[3:])
+        positions = [self.ORIGIN + z * normal + [shift * i, 0, 0] for i, (_, z) in enumerate(frames)]
+
+        meta = FileMetaDataset()
+        meta.MediaStorageSOPClassUID = SegmentationStorage
+        meta.MediaStorageSOPInstanceUID = generate_uid()
+        meta.TransferSyntaxUID = ExplicitVRLittleEndian
+        ds = FileDataset("", {}, file_meta=meta, preamble=b"\0" * 128)
+        ds.SOPClassUID, ds.SOPInstanceUID = meta.MediaStorageSOPClassUID, meta.MediaStorageSOPInstanceUID
+        ds.NumberOfFrames, ds.Rows, ds.Columns = pixels.shape
+        ds.SamplesPerPixel, ds.PhotometricInterpretation = 1, "MONOCHROME2"
+        ds.BitsAllocated, ds.BitsStored, ds.HighBit, ds.PixelRepresentation = 8, 8, 7, 0
+        ds.PixelData = pixels.tobytes()
+        ds.SegmentSequence = [Dataset() for _ in range(n_segments)]
+        for number, segment in enumerate(ds.SegmentSequence, 1):
+            segment.SegmentNumber, segment.SegmentLabel = number, f"segment_{number}"
+        shared, plane, measures = Dataset(), Dataset(), Dataset()
+        plane.ImageOrientationPatient = list(orientation)
+        measures.PixelSpacing = [1.5, 2.0]
+        if spacing is not None:
+            measures.SpacingBetweenSlices = spacing
+        shared.PlaneOrientationSequence, shared.PixelMeasuresSequence = [plane], [measures]
+        ds.SharedFunctionalGroupsSequence = [shared]
+        groups = []
+        for (number, _), position in zip(frames, positions):
+            group, segment, plane = Dataset(), Dataset(), Dataset()
+            segment.ReferencedSegmentNumber = number
+            plane.ImagePositionPatient = [float(x) for x in position]
+            group.SegmentIdentificationSequence, group.PlanePositionSequence = [segment], [plane]
+            groups.append(group)
+        ds.PerFrameFunctionalGroupsSequence = groups
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "seg.dcm")
+            ds.save_as(path)
+            reader = PydicomReader(affine_lps_to_ras=False)
+            data, metadata = reader.get_data(reader.read(path))
+        return data, metadata, pixels, positions
+
+    def _check(self, frames, n_segments, spacing, slices, n_slices, orientation=(1, 0, 0, 0, 1, 0)):
+        data, metadata, pixels, positions = self._load(frames, n_segments, spacing, orientation)
+        self.assertEqual(data.shape, (6, 5, n_slices, n_segments))
+        self.assertEqual(tuple(metadata[MetaKeys.SPATIAL_SHAPE]), (6, 5, n_slices))
+        expected = np.zeros_like(data)
+        for (number, _), pixel, position, k in zip(frames, pixels, positions, slices):
+            expected[..., k, number - 1] = pixel.T
+            np.testing.assert_allclose((metadata[MetaKeys.AFFINE] @ [0, 0, k, 1])[:3], position, atol=0.01)
+        np.testing.assert_array_equal(data, expected)
+
+    @parameterized.expand(SEG_POSITION_CASES)
+    def test_position(self, _, frames, n_segments, spacing, slices, n_slices):
+        self._check(frames, n_segments, spacing, slices, n_slices)
+
+    @parameterized.expand([["coronal", (1, 0, 0, 0, 0, -1)], ["oblique", (1, 0, 0, 0, 0.8, 0.6)]])
+    def test_orientation(self, _, orientation):
+        self._check([(1, 0), (1, 2.5), (2, 7.5)], 2, None, [0, 1, 3], 4, orientation)
+
+    @parameterized.expand(SEG_POSITION_ERRORS)
+    def test_error(self, _, frames, shift, message):
+        with self.assertRaisesRegex(ValueError, message):
+            self._load(frames, shift=shift)
 
 
 if __name__ == "__main__":
