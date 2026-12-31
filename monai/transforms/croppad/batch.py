@@ -24,6 +24,7 @@ from monai.data.meta_tensor import MetaTensor
 from monai.data.utils import list_data_collate
 from monai.transforms.croppad.array import CenterSpatialCrop, SpatialPad
 from monai.transforms.inverse import InvertibleTransform
+from monai.transforms.traits import ReduceTrait
 from monai.utils.enums import Method, PytorchPadMode, TraceKeys
 
 __all__ = ["PadListDataCollate"]
@@ -41,7 +42,7 @@ def replace_element(to_replace, batch, idx, key_or_idx):
     return batch
 
 
-class PadListDataCollate(InvertibleTransform):
+class PadListDataCollate(InvertibleTransform, ReduceTrait):
     """
     Same as MONAI's ``list_data_collate``, except any tensors are centrally padded to match the shape of the biggest
     tensor in each dimension. This transform is useful if some of the applied transforms generate batch data of
@@ -55,6 +56,10 @@ class PadListDataCollate(InvertibleTransform):
     This means that `__call__` handles data as it comes out of a `DataLoader`, containing batch dimension. However, the
     `inverse` operates on dictionaries containing images of shape `C,H,W,[D]`. This asymmetry is necessary so that we can
     pass the inverse through multiprocessing.
+
+    This transform implements :py:class:`~monai.transforms.ReduceTrait`, so :py:class:`~monai.transforms.Compose`
+    applies it to the whole batch sequence instead of mapping it over each sample. That allows
+    ``Compose([PadListDataCollate(), ...])`` to be used as a ``DataLoader`` ``collate_fn``.
 
     Args:
         method: padding method (see :py:class:`monai.transforms.SpatialPad`)
