@@ -20,10 +20,19 @@ from parameterized import parameterized
 from monai.data.meta_tensor import MetaTensor
 from monai.transforms.post.array import RemoveSmallObjects
 from monai.transforms.post.dictionary import RemoveSmallObjectsd
+from monai.transforms.utils import _skimage_size_kwargs
 from monai.utils import optional_import
 from tests.test_utils import TEST_NDARRAYS, SkipIfNoModule, assert_allclose
 
 morphology, has_morphology = optional_import("skimage.morphology")
+
+
+def skimage_remove(lbl, min_size=64, **kwargs):
+    """Reference result from scikit-image, removing objects smaller than `min_size` in every version."""
+    return morphology.remove_small_objects(
+        lbl, **_skimage_size_kwargs(morphology.remove_small_objects, "min_size", min_size), **kwargs
+    )
+
 
 TEST_ZEROS = np.zeros((1, 9, 8, 7))
 TEST_ONES = np.ones((3, 7, 8, 9))
@@ -37,6 +46,10 @@ affine = torch.eye(4, dtype=torch.float64)
 affine[0, 0] = 2.0
 TEST_INPUT3 = MetaTensor(TEST_INPUT2, affine=affine)
 
+# objects of 1, 2 and 3 pixels: with min_size=2 only the first one is removed
+TEST_SIZES = np.array([[[1, 0, 0, 1, 1, 0, 1, 1, 1]]])
+TEST_SIZES_OUTPUT = np.array([[[0, 0, 0, 1, 1, 0, 1, 1, 1]]])
+
 TESTS: list[tuple] = []
 for dtype in (int, float):
     for p in TEST_NDARRAYS:
@@ -46,6 +59,11 @@ for dtype in (int, float):
         TESTS.append((dtype, p, TEST_INPUT1, None, {"min_size": 7, "connectivity": 2}))
         # for non-independent channels, the twos should stay
         TESTS.append((dtype, p, TEST_INPUT1, TEST_OUTPUT1, {"min_size": 2, "independent_channels": False}))
+        TESTS.append((dtype, p, TEST_SIZES, TEST_SIZES_OUTPUT, {"min_size": 2}))
+
+    # a MetaTensor uses the pixdim of its affine, so the `pixdim` argument only applies to the other types
+    for p in (np.array, torch.tensor):
+        TESTS.append((dtype, p, TEST_SIZES, TEST_SIZES_OUTPUT, {"min_size": 4, "by_measure": True, "pixdim": (1, 2)}))
 
 TESTS_PHYSICAL: list[tuple] = []
 for dtype in (int, float):
@@ -60,7 +78,7 @@ class TestRemoveSmallObjects(unittest.TestCase):
         params = params or {}
         if expected is None:
             dtype = bool if len(np.unique(lbl)) == 1 else int
-            expected = morphology.remove_small_objects(lbl.astype(dtype), **params)
+            expected = skimage_remove(lbl.astype(dtype), **params)
         expected = im_type(expected, dtype=dtype)
         lbl = im_type(lbl, dtype=dtype)
         lbl_clean = RemoveSmallObjects(**params)(lbl)
@@ -75,7 +93,7 @@ class TestRemoveSmallObjects(unittest.TestCase):
 
         if expected is None:
             dtype = bool if lbl.max() <= 1 else int
-            expected = morphology.remove_small_objects(lbl.astype(dtype), min_size=min_size)
+            expected = skimage_remove(lbl.astype(dtype), min_size=min_size)
         expected = im_type(expected, dtype=dtype)
         lbl = im_type(lbl, dtype=dtype)
         lbl_clean = RemoveSmallObjects(**params)(lbl)
@@ -89,7 +107,7 @@ class TestRemoveSmallObjects(unittest.TestCase):
         params = params or {}
         if expected is None:
             dtype = bool if len(np.unique(lbl)) == 1 else int
-            expected = morphology.remove_small_objects(lbl.astype(dtype), **params)
+            expected = skimage_remove(lbl.astype(dtype), **params)
         expected = im_type(expected, dtype=dtype)
         lbl = im_type(lbl, dtype=dtype)
         lbl_clean = RemoveSmallObjectsd("lbl", **params)({"lbl": lbl})["lbl"]
