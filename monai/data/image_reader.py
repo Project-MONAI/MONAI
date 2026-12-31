@@ -949,6 +949,7 @@ class PydicomReader(ImageReader):
         offsets = positions - positions[0]
         depths = offsets @ normal
         max_error = 0.1  # mm
+        max_slices = 10000  # a wrong value in a small file must not create a huge volume
         if np.abs(offsets - np.outer(depths, normal)).max() > max_error:
             raise ValueError(f"dicom seg: {filename} has frames that are not stacked along the slice direction.")
 
@@ -969,10 +970,12 @@ class PydicomReader(ImageReader):
                 index[1:] = np.cumsum(counts)
                 step = (levels[-1] - levels[0]) / max(index[-1], 1)
                 error = np.abs(levels - levels[0] - index * step).max()
-                if counts.min() > 0 and error <= min(max_error, 0.1 * step):
+                if counts.min() > 0 and index[-1] < max_slices and error <= min(max_error, 0.1 * step):
                     break
             else:
-                raise ValueError(f"dicom seg: {filename} has slices that are not evenly spaced.")
+                raise ValueError(
+                    f"dicom seg: {filename} has slices that are not evenly spaced, or needs more than {max_slices} slices."
+                )
 
         slices = index[np.searchsorted(levels, depths, side="right") - 1]
         first, last = levels[0], levels[-1]

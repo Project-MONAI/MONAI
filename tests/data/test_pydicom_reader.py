@@ -125,11 +125,13 @@ SEG_POSITION_CASES = [
     ["missing_in_all_segments", [(1, 0), (1, 5), (2, 12.5)], 2, 2.5, [0, 2, 5], 6],
     ["rounded_positions", [(1, round(i / 3, 2)) for i in range(120)], 1, 0.33, list(range(120)), 120],
     ["rounded_missing", [(1, round(i / 3, 2)) for i in EVEN_AND_LAST], 1, 0.33, EVEN_AND_LAST, 120],
+    ["wrong_spacing", [(1, 0), (1, 2.5), (1, 5)], 1, 0.0001, [0, 1, 2], 3],
     ["fine_resolution", [(1, 0), (1, 0.005), (1, 0.01)], 1, None, [0, 1, 2], 3],
 ]
 SEG_POSITION_ERRORS = [
     ["uneven_spacing", [(1, 0), (1, 2.5), (1, 6)], 0, "not evenly spaced"],
     ["uneven_large_gaps", [(1, 0), (1, 75), (1, 165)], 0, "not evenly spaced"],
+    ["too_many_slices", [(1, 0), (1, 1), (1, 1000000)], 0, "more than 10000 slices"],
     ["same_position", [(1, 0), (1, 0), (1, 2.5)], 0, "at the same position"],
     ["not_stacked", [(1, 0), (1, 2.5)], 5, "not stacked"],
 ]
