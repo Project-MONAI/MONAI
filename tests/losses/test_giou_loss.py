@@ -31,6 +31,34 @@ TEST_CASES = [
         },
         0.0,
     ],
+    [  # integer boxes should not truncate loss to 0
+        {
+            "input": torch.tensor([[0, 0, 10, 10]], dtype=torch.int64),
+            "target": torch.tensor([[1, 1, 11, 11]], dtype=torch.int64),
+        },
+        0.33585665,
+    ],
+    [  # int32 boxes should not truncate loss to 0
+        {
+            "input": torch.tensor([[0, 0, 10, 10]], dtype=torch.int32),
+            "target": torch.tensor([[1, 1, 11, 11]], dtype=torch.int32),
+        },
+        0.33585665,
+    ],
+    [  # uint8 boxes should not truncate loss to 0
+        {
+            "input": torch.tensor([[0, 0, 10, 10]], dtype=torch.uint8),
+            "target": torch.tensor([[1, 1, 11, 11]], dtype=torch.uint8),
+        },
+        0.33585665,
+    ],
+    [  # disjoint integer boxes should preserve fractional loss > 1
+        {
+            "input": torch.tensor([[0, 0, 2, 2]], dtype=torch.int64),
+            "target": torch.tensor([[4, 4, 6, 6]], dtype=torch.int64),
+        },
+        1.7777778,
+    ],
 ]
 
 
@@ -40,7 +68,25 @@ class TestGIoULoss(unittest.TestCase):
     def test_result(self, input_data, expected_val):
         loss = BoxGIoULoss()
         result = loss(**input_data)
+        self.assertTrue(result.dtype.is_floating_point)
         np.testing.assert_allclose(result.detach().cpu().numpy(), expected_val, atol=1e-4, rtol=1e-4)
+
+    @parameterized.expand(
+        [
+            (torch.float16, torch.float16),
+            (torch.float32, torch.float32),
+            (torch.float64, torch.float64),
+            (torch.int32, torch.float32),
+            (torch.int64, torch.float32),
+            (torch.uint8, torch.float32),
+        ]
+    )
+    def test_output_dtype(self, input_dtype, expected_dtype):
+        loss = BoxGIoULoss()
+        b1 = torch.tensor([[0, 0, 10, 10]], dtype=input_dtype)
+        b2 = torch.tensor([[1, 1, 11, 11]], dtype=input_dtype)
+        result = loss(b1, b2)
+        self.assertEqual(result.dtype, expected_dtype)
 
     def test_ill_shape(self):
         loss = BoxGIoULoss()
