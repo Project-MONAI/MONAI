@@ -970,7 +970,7 @@ class PydicomReader(ImageReader):
         min_gap = segment_gaps.min() if len(segment_gaps) > 0 else np.inf
         # all segments can skip the same slices, so the spacing in the file is tried before the smallest gap
         candidates = [(spacing, min(spacing, min_gap))] if spacing > 0 else []
-        for step, reference in [*candidates, (None, min_gap)]:
+        for declared, reference in [*candidates, (None, min_gap)]:
             tolerance = min(max_error, 0.25 * reference)
             levels = []
             for depth in np.unique(depths):
@@ -978,13 +978,16 @@ class PydicomReader(ImageReader):
                     levels.append(depth)
             gaps = np.diff(levels)
             # the spacing can be rounded, counting the slices in each gap keeps the error from adding up
-            counts = np.round(gaps / (step or gaps.min(initial=np.inf))).astype(int)
+            counts = np.round(gaps / (declared or gaps.min(initial=np.inf))).astype(int)
             index = np.append(0, np.cumsum(counts))
             slices = index[np.searchsorted(levels, depths, side="right") - 1]
             if len(levels) == 1:
                 break
             step = (levels[-1] - levels[0]) / max(index[-1], 1)
             error = np.abs(depths - levels[0] - slices * step).max()
+            # a declared spacing that does not fit the positions would add empty slices, 2% allows for rounding
+            if declared and abs(step - declared) > 0.02 * declared:
+                continue
             if counts.min() > 0 and index[-1] < max_slices and error <= min(max_error, 0.25 * step):
                 break
         else:
