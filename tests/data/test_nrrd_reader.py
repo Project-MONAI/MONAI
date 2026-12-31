@@ -20,6 +20,7 @@ import numpy as np
 from parameterized import parameterized
 
 from monai.data import NrrdReader
+from monai.utils import MetaKeys, SpaceKeys
 from monai.utils.module import optional_import
 
 nrrd, has_nrrd = optional_import("nrrd", allow_namespace_pkg=True)
@@ -127,6 +128,39 @@ class TestNrrdReader(unittest.TestCase):
         self.assertEqual(image_array.dtype, dtype)
         self.assertTupleEqual(image_array.shape, expected_shape[::-1])
         self.assertTupleEqual(image_array.shape, tuple(image_header["spatial_shape"]))
+
+    @parameterized.expand(
+        [
+            ("right-anterior-superior", True, SpaceKeys.RAS, False),
+            ("RAS", True, SpaceKeys.RAS, False),
+            ("right-anterior-superior-time", True, SpaceKeys.RAS, False),
+            ("RAST", True, SpaceKeys.RAS, False),
+            ("3D-right-handed", True, SpaceKeys.RAS, False),
+            ("3D_RIGHT_HANDED", True, SpaceKeys.RAS, False),
+            ("left-posterior-superior", True, SpaceKeys.RAS, True),
+            ("LPS", True, SpaceKeys.RAS, True),
+            ("LPST", True, SpaceKeys.RAS, True),
+            ("left-posterior-superior", False, SpaceKeys.LPS, False),
+            ("LPS", False, SpaceKeys.LPS, False),
+            ("3D-left-handed", False, SpaceKeys.LPS, False),
+            ("right-anterior-superior", False, SpaceKeys.RAS, False),
+        ]
+    )
+    def test_read_with_space(self, space, affine_lps_to_ras, expected_space, convert_affine):
+        test_image = np.random.rand(4, 4, 4).astype(np.float32)
+        header = {
+            "space": space,
+            "space directions": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            "space origin": [0.0, 0.0, 0.0],
+        }
+        with tempfile.TemporaryDirectory() as tempdir:
+            filename = os.path.join(tempdir, "test_image.nrrd")
+            nrrd.write(filename, test_image, header=header)
+            reader = NrrdReader(affine_lps_to_ras=affine_lps_to_ras)
+            _, image_header = reader.get_data(reader.read(filename))
+        self.assertEqual(image_header[MetaKeys.SPACE], expected_space)
+        expected_affine = np.diag([-1.0, -1.0, 1.0, 1.0]) if convert_affine else np.eye(4)
+        np.testing.assert_allclose(image_header[MetaKeys.ORIGINAL_AFFINE], expected_affine)
 
 
 if __name__ == "__main__":
