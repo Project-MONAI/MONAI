@@ -17,7 +17,7 @@ import warnings
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from functools import lru_cache, wraps
-from inspect import getmembers, isclass
+from inspect import getmembers, isclass, signature
 from typing import Any
 
 import numpy as np
@@ -1546,6 +1546,25 @@ def sample_points_from_label(
     return point, point_label
 
 
+def _skimage_size_kwargs(func: Callable, old_name: str, size: float) -> dict[str, float]:
+    """
+    Keyword argument for a scikit-image function such as `remove_small_objects` or `remove_small_holes`,
+    so that regions smaller than `size` are removed and regions of exactly `size` are kept.
+
+    scikit-image 0.26 replaced `min_size` and `area_threshold`, which keep regions of exactly their value,
+    with `max_size`, which removes them. In 0.26.0 the old names also give the new behaviour
+    (https://github.com/scikit-image/scikit-image/issues/8001), so `max_size` is used wherever it exists.
+
+    Args:
+        func: the scikit-image function that will be called.
+        old_name: the name of the size argument before scikit-image 0.26.
+        size: regions smaller than this size are removed.
+    """
+    if "max_size" in signature(func).parameters:
+        return {"max_size": size - 1}
+    return {old_name: size}
+
+
 def remove_small_objects(
     img: NdarrayTensor,
     min_size: int = 64,
@@ -1613,7 +1632,9 @@ def remove_small_objects(
         # if binary, convert to boolean, else int
         img_np = img_np.astype(bool if img_np.max() <= 1 else np.int32)
 
-    out_np = morphology.remove_small_objects(img_np, min_size, connectivity)
+    out_np = morphology.remove_small_objects(
+        img_np, connectivity=connectivity, **_skimage_size_kwargs(morphology.remove_small_objects, "min_size", min_size)
+    )
     out, *_ = convert_to_dst_type(out_np, img)
 
     # convert back by multiplying

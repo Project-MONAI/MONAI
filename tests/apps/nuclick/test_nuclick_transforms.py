@@ -27,6 +27,7 @@ from monai.apps.nuclick.transforms import (
     SetLabelClassd,
     SplitLabeld,
 )
+from tests.test_utils import SkipIfNoModule
 
 # Data Definitions
 RGB_IMAGE_1 = np.array(
@@ -237,6 +238,20 @@ class TestPostFilterLabel(unittest.TestCase):
     def test_correct_shape(self, arguments, input_data, expected_shape):
         result = PostFilterLabeld(**arguments)(input_data)
         np.testing.assert_equal(result["pred"].shape, expected_shape)
+
+    @SkipIfNoModule("skimage.morphology")
+    def test_post_processing_keeps_regions_of_the_minimum_size(self):
+        # a 3-pixel object, a 4-pixel object with a 2-pixel hole, and a 2x2 object with no hole
+        pred = np.zeros((1, 5, 12))
+        pred[0, 0, 0:3] = 1
+        pred[0, 1:4, 4:6] = 1
+        pred[0, 2, 4] = 0  # not a hole: on the border of the object
+        pred[0, 0:5, 7:12] = 1
+        pred[0, 2, 8:10] = 0  # a 2-pixel hole
+        masks = PostFilterLabeld(keys="pred").post_processing(pred, min_size=4, min_hole=2)
+        expected = pred > 0
+        expected[0, 0, 0:3] = False  # smaller than min_size
+        np.testing.assert_equal(masks, expected)  # the 2-pixel hole is not smaller than min_hole
 
 
 class TestAddLabelAsGuidance(unittest.TestCase):

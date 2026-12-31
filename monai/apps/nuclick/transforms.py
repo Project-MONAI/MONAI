@@ -20,6 +20,7 @@ import torch
 from monai.config import KeysCollection, NdarrayOrTensor
 from monai.networks.layers import GaussianFilter
 from monai.transforms import MapTransform, Randomizable, SpatialPad
+from monai.transforms.utils import _skimage_size_kwargs
 from monai.utils import StrEnum, convert_to_numpy, optional_import
 
 measure, _ = optional_import("skimage.measure")
@@ -258,7 +259,9 @@ class FilterImaged(MapTransform):
         return mask_percentage
 
     def filter_remove_small_objects(self, img_np, min_size=3000, avoid_overmask=True, overmask_thresh=95):
-        rem_sm = morphology.remove_small_objects(img_np.astype(bool), min_size=min_size)
+        rem_sm = morphology.remove_small_objects(
+            img_np.astype(bool), **_skimage_size_kwargs(morphology.remove_small_objects, "min_size", min_size)
+        )
         mask_percentage = self.mask_percent(rem_sm)
         if (mask_percentage >= overmask_thresh) and (min_size >= 1) and (avoid_overmask is True):
             new_min_size = round(min_size / 2)
@@ -576,8 +579,12 @@ class PostFilterLabeld(MapTransform):
     def post_processing(self, preds, thresh=0.33, min_size=10, min_hole=30):
         masks = preds > thresh
         for i in range(preds.shape[0]):
-            masks[i] = morphology.remove_small_objects(masks[i], min_size=min_size)
-            masks[i] = morphology.remove_small_holes(masks[i], area_threshold=min_hole)
+            masks[i] = morphology.remove_small_objects(
+                masks[i], **_skimage_size_kwargs(morphology.remove_small_objects, "min_size", min_size)
+            )
+            masks[i] = morphology.remove_small_holes(
+                masks[i], **_skimage_size_kwargs(morphology.remove_small_holes, "area_threshold", min_hole)
+            )
         return masks
 
     def gen_instance_map(self, masks, bounding_boxes, x, y, flatten=True, pred_classes=None):
