@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+from copy import deepcopy
 
 import numpy as np
 from parameterized import parameterized
@@ -136,7 +137,7 @@ class TestPydicomReaderSegmentationPosition(unittest.TestCase):
 
     ORIGIN = np.array([-20.0, 30.0, 40.0])
 
-    def _load(self, frames, n_segments=1, spacing=None, orientation=(1, 0, 0, 0, 1, 0), shift=0):
+    def _load(self, frames, n_segments=1, spacing=None, orientation=(1, 0, 0, 0, 1, 0), shift=0, change=None):
         """Write a segmentation with a different mask in each frame, and load it."""
         from pydicom.dataset import Dataset, FileDataset, FileMetaDataset
         from pydicom.uid import ExplicitVRLittleEndian, SegmentationStorage, generate_uid
@@ -175,6 +176,8 @@ class TestPydicomReaderSegmentationPosition(unittest.TestCase):
             group.SegmentIdentificationSequence, group.PlanePositionSequence = [segment], [plane]
             groups.append(group)
         ds.PerFrameFunctionalGroupsSequence = groups
+        if change is not None:
+            change(ds)
 
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "seg.dcm")
@@ -183,14 +186,17 @@ class TestPydicomReaderSegmentationPosition(unittest.TestCase):
             data, metadata = reader.get_data(reader.read(path))
         return data, metadata, pixels, positions
 
-    def _check(self, frames, n_segments, spacing, slices, n_slices, orientation=(1, 0, 0, 0, 1, 0)):
-        data, metadata, pixels, positions = self._load(frames, n_segments, spacing, orientation)
+    def _check(self, frames, n_segments, spacing, slices, n_slices, orientation=(1, 0, 0, 0, 1, 0), change=None):
+        data, metadata, pixels, positions = self._load(frames, n_segments, spacing, orientation, change=change)
         self.assertEqual(data.shape, (6, 5, n_slices, n_segments))
         self.assertEqual(tuple(metadata[MetaKeys.SPATIAL_SHAPE]), (6, 5, n_slices))
         expected = np.zeros_like(data)
         for (number, _), pixel, position, k in zip(frames, pixels, positions, slices):
             expected[..., k, number - 1] = pixel.T
+            # the first and the last pixel, with 1.5 mm between rows and 2 mm between columns
+            last = position + 5 * 2.0 * np.array(orientation[:3]) + 4 * 1.5 * np.array(orientation[3:])
             np.testing.assert_allclose((metadata[MetaKeys.AFFINE] @ [0, 0, k, 1])[:3], position, atol=0.01)
+            np.testing.assert_allclose((metadata[MetaKeys.AFFINE] @ [5, 4, k, 1])[:3], last, atol=0.01)
         np.testing.assert_array_equal(data, expected)
 
     @parameterized.expand(SEG_POSITION_CASES)
@@ -200,6 +206,43 @@ class TestPydicomReaderSegmentationPosition(unittest.TestCase):
     @parameterized.expand([["coronal", (1, 0, 0, 0, 0, -1)], ["oblique", (1, 0, 0, 0, 0.8, 0.6)]])
     def test_orientation(self, _, orientation):
         self._check([(1, 0), (1, 2.5), (2, 7.5)], 2, None, [0, 1, 3], 4, orientation)
+
+    @staticmethod
+    def _move_to_frames(ds):
+        """Orientation and pixel spacing can be given for each frame instead of once for all frames."""
+        shared = ds.SharedFunctionalGroupsSequence[0]
+        for group in ds.PerFrameFunctionalGroupsSequence:
+            group.PlaneOrientationSequence = deepcopy(shared.PlaneOrientationSequence)
+            group.PixelMeasuresSequence = deepcopy(shared.PixelMeasuresSequence)
+        del shared.PlaneOrientationSequence, shared.PixelMeasuresSequence
+
+    def test_groups_per_frame(self):
+        frames, orientation = [(1, 0), (1, 5), (2, 12.5)], (1, 0, 0, 0, 0.8, 0.6)
+        self._check(frames, 2, 2.5, [0, 2, 5], 6, orientation, change=self._move_to_frames)
+
+    def test_different_orientations(self):
+        def change(ds):
+            self._move_to_frames(ds)
+            plane = ds.PerFrameFunctionalGroupsSequence[1].PlaneOrientationSequence[0]
+            plane.ImageOrientationPatient = [0, 1, 0, 0, 0, 1]
+
+        with self.assertRaisesRegex(ValueError, "different orientations"):
+            self._load([(1, 0), (1, 2.5)], change=change)
+
+    @parameterized.expand([["position"], ["orientation"]])
+    def test_missing_value(self, name):
+        """The sequences can be present without the values, then frames stay in the order of the file."""
+
+        def change(ds):
+            if name == "position":
+                for group in ds.PerFrameFunctionalGroupsSequence:
+                    del group.PlanePositionSequence[0].ImagePositionPatient
+            else:
+                del ds.SharedFunctionalGroupsSequence[0].PlaneOrientationSequence[0].ImageOrientationPatient
+
+        with self.assertWarnsRegex(UserWarning, "affine matrix cannot be derived"):
+            data, _, pixels, _ = self._load([(1, 0), (1, 2.5), (2, 0), (2, 2.5)], 2, change=change)
+        np.testing.assert_array_equal(data, pixels.reshape(2, 2, 5, 6).transpose(3, 2, 1, 0))
 
     @parameterized.expand(SEG_POSITION_ERRORS)
     def test_error(self, _, frames, shift, message):

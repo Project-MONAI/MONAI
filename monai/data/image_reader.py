@@ -908,21 +908,34 @@ class PydicomReader(ImageReader):
             filename: the file path of the image.
 
         Returns:
-            the slice index of each frame, the number of slices, and the positions of the first and the last slice.
+            the slice index of each frame, the number of slices, and the metadata to compute the affine matrix from.
             None if the file has no position or orientation in the patient coordinate system.
 
         """
         frames = img.PerFrameFunctionalGroupsSequence
-        shared = getattr(img, "SharedFunctionalGroupsSequence", None) or [frames[0]]
-        orientation = getattr(shared[0], "PlaneOrientationSequence", None) or getattr(
-            frames[0], "PlaneOrientationSequence", None
-        )
-        if not orientation or not all(getattr(f, "PlanePositionSequence", None) for f in frames):
+        shared = getattr(img, "SharedFunctionalGroupsSequence", None)
+
+        def get_values(sequence, keyword):
+            """Get a value for each frame, from the group of the frame or from the group shared by all frames."""
+            items = [
+                getattr(f, sequence, None) or (getattr(shared[0], sequence, None) if shared else None) for f in frames
+            ]
+            return [getattr(item[0], keyword, None) if item else None for item in items]
+
+        orientations = get_values("PlaneOrientationSequence", "ImageOrientationPatient")
+        frame_positions = get_values("PlanePositionSequence", "ImagePositionPatient")
+        if not all(orientations) or not all(frame_positions):
             return None
 
-        row_col = np.array(orientation[0].ImageOrientationPatient, dtype=np.float64)
+        row_col = np.array(orientations[0], dtype=np.float64)
+        if not np.allclose(np.array(orientations, dtype=np.float64), row_col, atol=1e-4):
+            raise ValueError(f"dicom seg: {filename} has frames with different orientations.")
         normal = np.cross(row_col[:3], row_col[3:])
-        positions = np.array([f.PlanePositionSequence[0].ImagePositionPatient for f in frames], dtype=np.float64)
+        positions = np.array(frame_positions, dtype=np.float64)
+        metadata = {"00200037": {"vr": "DS", "Value": row_col.tolist()}}
+        pixel_spacing = get_values("PixelMeasuresSequence", "PixelSpacing")[0]
+        if pixel_spacing:
+            metadata["00280030"] = {"vr": "DS", "Value": [float(x) for x in pixel_spacing]}
         offsets = positions - positions[0]
         depths = offsets @ normal
         tolerance = 0.01  # mm
@@ -932,13 +945,13 @@ class PydicomReader(ImageReader):
         gaps = np.diff(np.unique(depths))
         gaps = gaps[gaps > tolerance]
         if len(gaps) == 0:
-            return np.zeros(len(frames), dtype=int), 1, positions[0], positions[0]
+            metadata["00200032"] = {"vr": "DS", "Value": positions[0].tolist()}
+            return np.zeros(len(frames), dtype=int), 1, metadata
         # keep the slice direction of the file: the first change of position gives the sign
         sign = np.sign(depths[np.abs(depths) > tolerance][0])
         # all segments can skip the same slices, so the spacing in the file comes first; it can be rounded, so the mean
         # gap is next, which fits if no slice is missing; then the smallest gap
-        measures = getattr(shared[0], "PixelMeasuresSequence", None)
-        spacing = abs(float(getattr(measures[0], "SpacingBetweenSlices", None) or 0)) if measures else 0
+        spacing = abs(float(get_values("PixelMeasuresSequence", "SpacingBetweenSlices")[0] or 0))
         for step in (spacing, gaps.mean(), gaps.min()):
             if step <= tolerance:
                 continue
@@ -955,7 +968,9 @@ class PydicomReader(ImageReader):
             raise ValueError(f"dicom seg: {filename} has slices that are not evenly spaced.")
         n_slices = int(np.ptp(slices)) + 1
         origin = positions[0] + slices.min() * step * normal
-        return slices - slices.min(), n_slices, origin, origin + (n_slices - 1) * step * normal
+        metadata["00200032"] = {"vr": "DS", "Value": origin.tolist()}
+        metadata["lastImagePositionPatient"] = origin + (n_slices - 1) * step * normal
+        return slices - slices.min(), n_slices, metadata
 
     def _get_seg_data(self, img, filename):
         """
@@ -975,7 +990,7 @@ class PydicomReader(ImageReader):
         if frame_slices is None:
             spatial_shape[0] = spatial_shape[0] // n_classes
         else:
-            slices, spatial_shape[0], first_position, last_position = frame_slices
+            spatial_shape[0] = frame_slices[1]
 
         if self.label_dict is not None:
             metadata["labels"] = self.label_dict
@@ -999,7 +1014,7 @@ class PydicomReader(ImageReader):
             if frame_slices is None:
                 all_segs[..., class_num] = frames
                 continue
-            frame_index = slices[indices.get() if self.to_gpu else indices]
+            frame_index = frame_slices[0][indices.get() if self.to_gpu else indices]
             if len(np.unique(frame_index)) != len(frame_index):
                 raise ValueError(f"dicom seg: {filename} has two frames of '{class_name}' at the same position.")
             all_segs[frame_index, ..., class_num] = frames
@@ -1039,11 +1054,11 @@ class PydicomReader(ImageReader):
                     metadata["lastImagePositionPatient"] = metadata["52009230"]["Value"][-1]["00209113"]["Value"][0][
                         "00200032"
                     ]["Value"]
-            if frame_slices is not None:
-                metadata["00200032"] = {"vr": "DS", "Value": first_position.tolist()}
-                metadata["lastImagePositionPatient"] = last_position
             if self.prune_metadata:
                 metadata.pop("52009230")
+
+        if frame_slices is not None:
+            metadata.update(frame_slices[2])
 
         return all_segs, metadata
 
