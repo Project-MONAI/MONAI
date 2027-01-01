@@ -82,6 +82,22 @@ class TestPatchAdversarialLoss(unittest.TestCase):
         loss_gen_r = loss(reals, target_is_real=True, for_discriminator=False)  # target_is_real is overridden
         assert loss_gen_f > loss_gen_r
 
+    @parameterized.expand([[True], [False]])
+    def test_hinge_reduction(self, target_is_real):
+        inputs = [torch.linspace(-2, 2, 32).reshape(2, 1, 4, 4), torch.linspace(-1, 3, 8).reshape(2, 1, 2, 2)]
+        sign = 1 if target_is_real else -1
+        expected = [torch.relu(1 - sign * torch.tanh(x)) for x in inputs]
+
+        results = {
+            r: PatchAdversarialLoss(reduction=r, criterion="hinge")(inputs, target_is_real, for_discriminator=True)
+            for r in ("none", "sum", "mean")
+        }
+
+        for result, exp in zip(results["none"], expected):
+            torch.testing.assert_close(result, exp)
+        torch.testing.assert_close(results["sum"], sum(e.sum() for e in expected))
+        torch.testing.assert_close(results["mean"], torch.stack([e.mean() for e in expected]).mean())
+
     @parameterized.expand(TEST_CASES_LOSS_LOGIC_LIST)
     def test_multiple_discs(self, input_param: dict, shape_input):
         shapes = [shape_input] + [shape_input[0:2] + [int(i / j) for i in shape_input[2:]] for j in range(1, 3)]
