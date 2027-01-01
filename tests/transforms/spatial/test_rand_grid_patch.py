@@ -141,6 +141,14 @@ class TestRandGridPatch(unittest.TestCase):
             if "path" in expected_meta[0]:
                 self.assertTrue(output_patch.meta["path"] == expected_patch_meta["path"])
 
+    def test_random_sort_without_randomize(self):
+        splitter = RandGridPatch(patch_size=(2, 2), num_patches=3, sort_fn="random")
+        splitter.set_random_state(0)
+        output = splitter(np.arange(64.0).reshape(1, 8, 8))
+        assert_allclose(splitter(np.arange(64.0).reshape(1, 8, 8), randomize=False), output)
+        # an image with another number of patches needs its own order
+        self.assertEqual(len(splitter(np.arange(16.0).reshape(1, 4, 4), randomize=False)), 3)
+
 
 if __name__ == "__main__":
     unittest.main()
