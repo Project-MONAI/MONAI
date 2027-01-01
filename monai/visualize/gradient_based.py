@@ -88,14 +88,25 @@ class VanillaGrad:
 
     def get_grad(
         self, x: torch.Tensor, index: torch.Tensor | int | None, retain_graph: bool = True, **kwargs: Any
-    ) -> torch.Tensor:
-        if x.shape[0] != 1:
-            raise ValueError("expect batch size of 1")
-        x.requires_grad = True
 
-        self._model(x, class_idx=index, retain_graph=retain_graph, **kwargs)
-        grad: torch.Tensor = x.grad.detach()  # type: ignore
-        return grad
+    ) -> torch.Tensor:
+        if x.shape[0] == 1:
+            x.requires_grad = True
+            self._model(x, class_idx=index, retain_graph=retain_graph, **kwargs)
+            grad: torch.Tensor = x.grad.detach()  # type: ignore
+            return grad
+
+        if isinstance(index, torch.Tensor) and index.ndim > 0 and index.shape[0] != x.shape[0]:
+            raise ValueError(f"index length {index.shape[0]} does not match batch size {x.shape[0]}")
+        stdev_spread
+        for i in range(x.shape[0]):
+            xi = x[i : i + 1].detach().clone().requires_grad_(True)
+            idx_i: torch.Tensor | int | None = (
+                index[i : i + 1] if isinstance(index, torch.Tensor) and index.ndim > 0 else index
+            )
+            self._model(xi, class_idx=idx_i, retain_graph=retain_graph, **kwargs)
+            grads.append(xi.grad.detach())  # type: ignore
+        return torch.cat(grads, dim=0)
 
     def __call__(self, x: torch.Tensor, index: torch.Tensor | int | None = None, **kwargs: Any) -> torch.Tensor:
         return self.get_grad(x, index, **kwargs)
@@ -130,11 +141,11 @@ class SmoothGrad(VanillaGrad):
             self.range = range
 
     def __call__(self, x: torch.Tensor, index: torch.Tensor | int | None = None, **kwargs: Any) -> torch.Tensor:
-        stdev = (self.stdev_spread * (x.max() - x.min())).item()
+        dims = tuple(range(1, x.ndim))      stdev = self.stdev_spread * (x.amax(dim=dims, keepdim=True) - x.amin(dim=dims, keepdim=True))
         total_gradients = torch.zeros_like(x)
         for _ in self.range(self.n_samples):
             # create noisy image
-            noise = torch.normal(0, stdev, size=x.shape, dtype=torch.float32, device=x.device)
+            noise = torch.randn_like(x) * stdev
             x_plus_noise = x + noise
             x_plus_noise = x_plus_noise.detach()
 
