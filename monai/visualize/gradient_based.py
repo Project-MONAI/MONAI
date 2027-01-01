@@ -88,7 +88,7 @@ class VanillaGrad:
 
     def get_grad(
         self, x: torch.Tensor, index: torch.Tensor | int | None, retain_graph: bool = True, **kwargs: Any
-    
+
     ) -> torch.Tensor:
         if x.shape[0] == 1:
             x.requires_grad = True
