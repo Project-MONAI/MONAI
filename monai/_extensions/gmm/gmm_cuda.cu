@@ -60,7 +60,7 @@ __global__ void CovarianceReductionKernel(
   }
 
   for (int load = 0; load < load_count; load++) {
-    int idx = idx + load * block_size;
+    int idx = global_index + load * block_size;
 
     if (idx < element_count) {
       int my_alpha = g_batch_alpha[idx];
@@ -254,7 +254,7 @@ __global__ void GMMFindSplit(GMMSplit_t* gmmSplit, int gmmK, float* gmm) {
   int gmm_idx = threadIdx.x * MIXTURE_COUNT + threadIdx.y;
 
   float eigenvalue = 0;
-  float eigenvector[CHANNEL_COUNT];
+  float eigenvector[CHANNEL_COUNT] = {};
 
   if (threadIdx.x < gmmK) {
     float* matrix = g_batch_gmm + gmm_idx * GMM_COMPONENT_COUNT + (CHANNEL_COUNT + 1);
@@ -307,7 +307,7 @@ __global__ void GMMDoSplit(const GMMSplit_t* gmmSplit, int k, const float* image
   int index = threadIdx.x + blockIdx.x * BLOCK_SIZE * DO_SPLIT_DEGENERACY;
 
   for (int i = 0; i < DO_SPLIT_DEGENERACY; i++) {
-    int cur_index = cur_index + i * BLOCK_SIZE;
+    int cur_index = index + i * BLOCK_SIZE;
 
     if (cur_index < element_count) {
       int my_alpha = g_batch_alpha[cur_index];
