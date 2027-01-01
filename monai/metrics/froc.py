@@ -146,8 +146,9 @@ def compute_froc_curve_data(
         tp_probs = tp_probs.detach().cpu().numpy()
 
     total_fps, total_tps = [], []
-    all_probs = sorted(set(list(fp_probs) + list(tp_probs)))
-    for thresh in all_probs[1:]:
+    # A target that was never detected has probability 0 in `tp_probs`, so 0 is not a detection threshold.
+    all_probs = sorted({p for p in [*fp_probs, *tp_probs] if p != 0})
+    for thresh in all_probs:
         total_fps.append((fp_probs >= thresh).sum())
         total_tps.append((tp_probs >= thresh).sum())
     total_fps.append(0)

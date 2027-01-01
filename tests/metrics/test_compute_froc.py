@@ -110,6 +110,32 @@ TEST_CASE_5 = [
     0.75,
 ]
 
+# every target is detected and there is no false positive, so the sensitivity is 1 at any false positive rate
+TEST_CASE_ONE_TARGET_DETECTED = [
+    {"fp_probs": np.array([]), "tp_probs": np.array([0.9]), "num_targets": 1, "num_images": 1},
+    (0.25, 0.5, 1, 2, 4, 8),
+    1.0,
+]
+
+TEST_CASE_ALL_TARGETS_DETECTED = [
+    {"fp_probs": torch.tensor([]), "tp_probs": torch.tensor([0.9, 0.8]), "num_targets": 2, "num_images": 1},
+    (0.25, 0.5, 1, 2, 4, 8),
+    1.0,
+]
+
+# the lowest probability is a true positive: the sensitivity is 0.5 below one false positive per image and 1 from there
+TEST_CASE_LOWEST_IS_TRUE_POSITIVE = [
+    {"fp_probs": np.array([0.8]), "tp_probs": np.array([0.9, 0.7]), "num_targets": 2, "num_images": 1},
+    (0.25, 0.5, 2, 4),
+    0.75,
+]
+
+TEST_CASE_NOTHING_DETECTED = [
+    {"fp_probs": np.array([]), "tp_probs": np.array([0.0, 0.0]), "num_targets": 2, "num_images": 1},
+    (0.25, 0.5, 1, 2, 4, 8),
+    0.0,
+]
+
 TEST_CASE_ND_1 = [
     {
         "probs": torch.tensor([1, 0.6, 0.8]),
@@ -162,7 +188,16 @@ class TestComputeFpTpNd(unittest.TestCase):
 
 class TestComputeFrocScore(unittest.TestCase):
 
-    @parameterized.expand([TEST_CASE_4, TEST_CASE_5])
+    @parameterized.expand(
+        [
+            TEST_CASE_4,
+            TEST_CASE_5,
+            TEST_CASE_ONE_TARGET_DETECTED,
+            TEST_CASE_ALL_TARGETS_DETECTED,
+            TEST_CASE_LOWEST_IS_TRUE_POSITIVE,
+            TEST_CASE_NOTHING_DETECTED,
+        ]
+    )
     def test_value(self, input_data, thresholds, expected_score):
         fps_per_image, total_sensitivity = compute_froc_curve_data(**input_data)
         score = compute_froc_score(fps_per_image, total_sensitivity, thresholds)
