@@ -109,6 +109,28 @@ class TestRandGridPatchd(unittest.TestCase):
                 device_test=bool(isinstance(in_type(expected_patch), torch.Tensor)),
             )
 
+    @parameterized.expand([(3,), (20,)])
+    def test_random_sort_shares_patches_between_keys(self, num_patches):
+        image = np.arange(64.0).reshape(1, 8, 8)
+        splitter = RandGridPatchd(
+            keys=["image", "low_res", "label"],
+            patch_size=(2, 2),
+            max_offset=0,  # a fixed offset, so that only the order can change the locations
+            num_patches=num_patches,
+            sort_fn="random",
+        )
+        splitter.set_random_state(0)
+        locations = []
+        for _ in range(3):
+            # "low_res" has another number of patches and must not change the selection for "label"
+            output = splitter({"image": image, "low_res": image[:, ::2, ::2], "label": image.copy()})
+            assert_allclose(output["image"], output["label"])
+            assert_allclose(output["image"].meta["location"], output["label"].meta["location"])
+            locations.append(output["image"].meta["location"].tolist())
+        # every call still draws a new selection
+        self.assertNotEqual(locations[0], locations[1])
+        self.assertNotEqual(locations[1], locations[2])
+
 
 if __name__ == "__main__":
     unittest.main()

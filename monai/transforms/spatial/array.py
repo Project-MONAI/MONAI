@@ -3560,8 +3560,10 @@ class RandGridPatch(GridPatch, RandomizableTransform, MultiSampleTrait):
         self.max_offset = max_offset
         self.num_patches = num_patches
         self.sort_fn = sort_fn
+        self._random_orders: dict[int, np.ndarray] = {}
 
     def randomize(self, array):
+        self._random_orders = {}  # filled in `filter_count`, where the number of patches is known
         if self.min_offset is None:
             min_offset = (0,) * len(self.patch_size)
         else:
@@ -3575,8 +3577,11 @@ class RandGridPatch(GridPatch, RandomizableTransform, MultiSampleTrait):
 
     def filter_count(self, image_np: NdarrayOrTensor, locations: np.ndarray) -> tuple[NdarrayOrTensor, np.ndarray]:
         if self.sort_fn == GridPatchSort.RANDOM:
-            idx = self.R.permutation(image_np.shape[0])
-            idx = idx[: self.num_patches]
+            # reuse the order until the next `randomize`, so that `randomize=False` selects the same patches
+            n_patches = image_np.shape[0]
+            if n_patches not in self._random_orders:
+                self._random_orders[n_patches] = self.R.permutation(n_patches)
+            idx = self._random_orders[n_patches][: self.num_patches]
             idx_np = convert_data_type(idx, np.ndarray)[0]
             image_np = image_np[idx]  # type: ignore[index]
             locations = locations[idx_np]
