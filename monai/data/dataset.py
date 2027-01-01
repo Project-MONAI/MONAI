@@ -1747,3 +1747,84 @@ class GDSDataset(PersistentDataset[T_co]):
             return self._meta_cache[meta_hash_file_name]
         else:
             return torch.load(self.cache_dir / meta_hash_file_name, weights_only=True)
+
+
+class PersistentCacheDataset(PersistentDataset[T_co]):
+    """
+    A hybrid dataset combining disk caching (``PersistentDataset``) with an
+    in-memory cache layer controlled by ``cache_num`` and ``cache_rate``.
+    """
+
+    def __init__(
+        self,
+        data: Sequence[T_co],
+        transform: Sequence[Callable] | Callable | None,
+        cache_dir: PathLike | None = None,
+        cache_num: int = sys.maxsize,
+        cache_rate: float = 1.0,
+        hash_func: Callable[..., bytes] = pickle_hashing,
+        pickle_module: str = "pickle",
+        pickle_protocol: int = DEFAULT_PROTOCOL,
+        hash_transform: Callable[..., bytes] | None = None,
+        reset_ops_id: bool = True,
+        copy_cache: bool = True,
+        **kwargs,
+    ) -> None:
+        """
+        Args:
+            data: input data to load and transform to generate dataset for model.
+            transform: a callable data transform on input data.
+            cache_dir: path to the directory for saving persistent disk cache files.
+            cache_num: maximum number of items to cache in memory.
+            cache_rate: percentage of cached data in memory, default is 1.0.
+            hash_func: a callable to compute hash from data items to be cached.
+            pickle_module: string representing the module used for pickling metadata and objects.
+            pickle_protocol: can be specified to override default protocol.
+            hash_transform: a callable to compute hash from the transform.
+            reset_ops_id: whether to set ``id`` to ``None`` for applied operations when loading from cache.
+            copy_cache: whether to return a deep copy of the cached item before applying post-transforms.
+            **kwargs: additional arguments passed to ``PersistentDataset``.
+        """
+        super().__init__(
+            data=data,
+            transform=transform,
+            cache_dir=cache_dir,
+            hash_func=hash_func,
+            pickle_module=pickle_module,
+            pickle_protocol=pickle_protocol,
+            hash_transform=hash_transform,
+            reset_ops_id=reset_ops_id,
+            **kwargs,
+        )
+        self._requested_cache_num = int(cache_num)
+        self.cache_rate = cache_rate
+        self.copy_cache = copy_cache
+        self.cache_num = min(self._requested_cache_num, int(len(data) * cache_rate), len(data))
+        self._mem_cache: dict[int, T_co] = {}
+
+    def set_data(self, data: Sequence[T_co]) -> None:
+        """Set the input data and invalidate both disk and in-memory caches."""
+        super().set_data(data)
+        self._mem_cache.clear()
+        self.cache_num = min(self._requested_cache_num, int(len(data) * self.cache_rate), len(data))
+
+    def _transform(self, index: int):
+        """
+        Fetch the deterministic intermediate result from memory or disk cache,
+        and apply ``_post_transform`` to an isolated copy on every call.
+
+        Args:
+            index: index of the item in ``self.data``.
+
+        Returns:
+            Transformed data item.
+        """
+        if index in self._mem_cache:
+            item = self._mem_cache[index]
+        else:
+            item = self._cachecheck(self.data[index])
+            if len(self._mem_cache) < self.cache_num:
+                self._mem_cache[index] = item
+        if self.copy_cache:
+            item = deepcopy(item)
+        return self._post_transform(item)

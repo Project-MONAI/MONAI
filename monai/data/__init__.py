@@ -36,6 +36,7 @@ from .dataset import (
     GDSDataset,
     LMDBDataset,
     NPZDictItemDataset,
+    PersistentCacheDataset,
     PersistentDataset,
     SmartCacheDataset,
     ZipDataset,
