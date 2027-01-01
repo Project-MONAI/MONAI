@@ -83,6 +83,7 @@ class JukeboxLoss(_Loss):
         """
         img_fft = fftn(images, s=self.fft_signal_size, dim=self.fft_dim, norm=self.fft_norm)
 
-        amplitude = torch.sqrt(torch.real(img_fft) ** 2 + torch.imag(img_fft) ** 2)
+        # The gradient of `abs` is 0 where a coefficient is 0. The gradient of `sqrt(real ** 2 + imag ** 2)` is NaN there.
+        amplitude = torch.abs(img_fft)
 
         return amplitude

@@ -76,6 +76,15 @@ class TestJukeboxLoss(unittest.TestCase):
         results = JukeboxLoss(spatial_dims=3, reduction="none").forward(**TEST_CASES[2][1])
         self.assertEqual(results.shape, (1, 2, 2, 2, 3))
 
+    @parameterized.expand([[2, 0.0], [2, 1.0], [3, 0.0], [3, 1.0]])
+    def test_gradient_of_constant_input(self, spatial_dims, value):
+        # all Fourier coefficients of a constant image are 0, except the first one for a nonzero value
+        shape = (1, 1) + (4,) * spatial_dims
+        input = torch.full(shape, value, requires_grad=True)
+        target = torch.arange(4**spatial_dims, dtype=torch.float32).reshape(shape)
+        JukeboxLoss(spatial_dims=spatial_dims)(input, target).backward()
+        self.assertTrue(torch.isfinite(input.grad).all())
+
     def test_script(self):
         loss = JukeboxLoss(spatial_dims=2)
         test_input = torch.ones(2, 1, 8, 8)
