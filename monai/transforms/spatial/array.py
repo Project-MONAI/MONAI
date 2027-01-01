@@ -1780,6 +1780,52 @@ class AffineGrid(LazyTransform):
         self.affine = affine
         self.rotate_order = rotate_order
 
+    def _build_affine(self, spatial_dims: int, device: torch.device | None) -> torch.Tensor:
+        """Build the affine matrix for ``spatial_dims`` from the configured parameters."""
+        _b = TransformBackends.TORCH
+        affine: torch.Tensor
+        if self.affine is None:
+            affine = torch.eye(spatial_dims + 1, device=device)
+            if self.rotate_params:
+                affine @= create_rotate(
+                    spatial_dims, self.rotate_params, device=device, backend=_b, rotate_order=self.rotate_order
+                )  # type: ignore[assignment]
+            if self.shear_params:
+                affine @= create_shear(spatial_dims, self.shear_params, device=device, backend=_b)  # type: ignore[assignment]
+            if self.translate_params:
+                affine @= create_translate(spatial_dims, self.translate_params, device=device, backend=_b)  # type: ignore[assignment]
+            if self.scale_params:
+                affine @= create_scale(spatial_dims, self.scale_params, device=device, backend=_b)  # type: ignore[assignment]
+        else:
+            affine = self.affine  # type: ignore
+        return to_affine_nd(spatial_dims, affine)
+
+    def _get_affine(self, spatial_size: Sequence[int], lazy: bool | None = None) -> torch.Tensor:
+        """Compute the affine matrix for ``spatial_size`` without materializing a grid.
+
+        The returned device and dtype match the non-lazy :py:meth:`__call__` path,
+        making it usable for direct ``affine_grid``/``grid_sample`` resampling.
+
+        Args:
+            spatial_size: output grid size.
+            lazy: a flag to indicate whether this transform should execute lazily or not.
+                Setting this to False or True overrides the ``lazy`` flag set during
+                initialization for this call. Defaults to None.
+
+        Raises:
+            ValueError: When ``spatial_size`` is None.
+        """
+        if spatial_size is None:
+            raise ValueError("Incompatible values: spatial_size=None.")
+        lazy_ = self.lazy if lazy is None else lazy
+        if lazy_:
+            return self._build_affine(len(spatial_size), self.device)
+        target_device = torch.device("cpu") if self.device is None else torch.device(self.device)
+        # Small affine matrices are cheaper to compose on CPU than launching many GPU kernels.
+        affine = self._build_affine(len(spatial_size), torch.device("cpu"))
+        _dtype = torch.float64 if self.dtype is None else self.dtype
+        return convert_to_tensor(affine, device=target_device, dtype=_dtype, track_meta=False)
+
     def __call__(
         self, spatial_size: Sequence[int] | None = None, grid: torch.Tensor | None = None, lazy: bool | None = None
     ) -> tuple[torch.Tensor | None, torch.Tensor]:
@@ -1816,20 +1862,7 @@ class AffineGrid(LazyTransform):
             _device = self.device  # type: ignore[assignment]
             spatial_dims = len(spatial_size)  # type: ignore
         _b = TransformBackends.TORCH
-        affine: torch.Tensor
-        if self.affine is None:
-            affine = torch.eye(spatial_dims + 1, device=_device)
-            if self.rotate_params:
-                affine @= create_rotate(spatial_dims, self.rotate_params, device=_device, backend=_b, rotate_order=self.rotate_order)  # type: ignore[assignment]
-            if self.shear_params:
-                affine @= create_shear(spatial_dims, self.shear_params, device=_device, backend=_b)  # type: ignore[assignment]
-            if self.translate_params:
-                affine @= create_translate(spatial_dims, self.translate_params, device=_device, backend=_b)  # type: ignore[assignment]
-            if self.scale_params:
-                affine @= create_scale(spatial_dims, self.scale_params, device=_device, backend=_b)  # type: ignore[assignment]
-        else:
-            affine = self.affine  # type: ignore
-        affine = to_affine_nd(spatial_dims, affine)
+        affine = self._build_affine(spatial_dims, _device)
         if lazy_:
             return None, affine
 
@@ -1972,6 +2005,39 @@ class RandAffineGrid(Randomizable, LazyTransform):
         _grid, self.affine = affine_grid(spatial_size, grid)  # type: ignore
         return _grid
 
+    def _compute_affine(
+        self, spatial_size: Sequence[int], randomize: bool = True, lazy: bool | None = None
+    ) -> torch.Tensor:
+        """Randomize (optionally) and compute the affine matrix without materializing a grid.
+
+        The random number generator state and the resulting ``affine`` attribute are
+        identical to :py:meth:`__call__` with an identity grid.
+
+        Args:
+            spatial_size: output grid size.
+            randomize: boolean as to whether the grid parameters governing the grid should be randomized.
+            lazy: a flag to indicate whether this transform should execute lazily or not
+                during this call. Setting this to False or True overrides the ``lazy`` flag set
+                during initialization for this call. Defaults to None.
+
+        Returns:
+            the affine transformation matrix.
+        """
+        if randomize:
+            self.randomize()
+        lazy_ = self.lazy if lazy is None else lazy
+        affine_grid = AffineGrid(
+            rotate_params=self.rotate_params,
+            shear_params=self.shear_params,
+            translate_params=self.translate_params,
+            scale_params=self.scale_params,
+            device=self.device,
+            dtype=self.dtype,
+            lazy=lazy_,
+        )
+        self.affine = affine_grid._get_affine(spatial_size, lazy=lazy_)  # type: ignore[assignment]
+        return self.affine  # type: ignore[return-value]
+
     def get_transformation_matrix(self) -> torch.Tensor | None:
         """Get the most recently applied transformation matrix"""
         return self.affine
@@ -2073,6 +2139,115 @@ class Resample(Transform):
         self.device = device
         self.align_corners = align_corners
         self.dtype = dtype
+
+    def _supports_affine_grid(
+        self, mode: str | int | None = None, padding_mode: str | None = None, spatial_size: Sequence[int] | None = None
+    ) -> bool:
+        """Return whether a direct ``affine_grid`` + ``grid_sample`` fast path is available.
+
+        The fast path reproduces the coordinates of the ``norm_coords=True`` PyTorch
+        grid-based path and is only valid for the native PyTorch ``grid_sample`` backend.
+        Nearest-neighbour resampling is excluded because ``affine_grid`` coordinate
+        rounding at half-voxel ties can differ from MONAI's ``create_grid`` path.
+
+        Args:
+            mode: interpolation mode, defaults to ``self.mode``.
+            padding_mode: padding mode, defaults to ``self.padding_mode``.
+            spatial_size: output spatial size, used to avoid unit-size grids with
+                ``align_corners=True`` that emit a PyTorch warning.
+        """
+        if not self.norm_coords or USE_COMPILED or not isinstance(self.align_corners, bool):
+            return False
+        if spatial_size is not None:
+            if len(spatial_size) not in (2, 3):
+                return False
+            if self.align_corners and any(int(d) < 2 for d in spatial_size):
+                return False
+        backend, interp_mode, pad_mode, _ = resolves_modes(
+            self.mode if mode is None else mode,
+            self.padding_mode if padding_mode is None else padding_mode,
+            backend=None,
+            use_compiled=False,
+        )
+        if backend != TransformBackends.TORCH:
+            return False
+        if str(interp_mode) not in ("bilinear", "bicubic"):
+            return False
+        return str(pad_mode) in ("zeros", "border", "reflection")
+
+    def _resample_affine(
+        self,
+        img: torch.Tensor,
+        affine: torch.Tensor,
+        spatial_size: Sequence[int],
+        mode: str | int | None = None,
+        padding_mode: str | None = None,
+        dtype: DtypeLike = None,
+        align_corners: bool | None = None,
+    ) -> torch.Tensor:
+        """Resample ``img`` from an affine matrix with the PyTorch fast path.
+
+        This avoids materializing identity and transformed coordinate grids; the
+        affine matrix is converted to ``affine_grid`` theta and handed directly to
+        ``grid_sample``.  The output dtype and metadata handling match
+        :py:meth:`__call__`.
+
+        Args:
+            img: shape must be (num_channels, H, W[, D]).
+            affine: the affine transformation in centered voxel coordinates,
+                shape ``(sr + 1, sr + 1)`` where ``sr`` is 2 or 3.
+            spatial_size: output spatial size.
+            mode: interpolation mode, defaults to ``self.mode``.
+            padding_mode: padding mode, defaults to ``self.padding_mode``.
+            dtype: data type for resampling computation, defaults to ``self.dtype``.
+            align_corners: defaults to ``self.align_corners``.
+        """
+        img = convert_to_tensor(img, track_meta=get_track_meta())
+        _device = img.device if isinstance(img, torch.Tensor) else self.device
+        _dtype = dtype or self.dtype or img.dtype
+        _align_corners = self.align_corners if align_corners is None else align_corners
+        img_t, *_ = convert_data_type(img, torch.Tensor, dtype=_dtype, device=_device)
+        sr = len(spatial_size)
+        if sr not in (2, 3):
+            raise ValueError(f"Unsupported spatial rank for affine grid resampling: {sr}.")
+        backend, _interp_mode, _padding_mode, _ = resolves_modes(
+            self.mode if mode is None else mode,
+            self.padding_mode if padding_mode is None else padding_mode,
+            backend=None,
+            use_compiled=False,
+        )
+        if backend != TransformBackends.TORCH:
+            raise RuntimeError(f"affine grid resampling requires the torch backend, got {backend}.")
+        if isinstance(affine, MetaTensor):
+            aff = affine.as_tensor().detach()
+        elif isinstance(affine, torch.Tensor):
+            aff = affine.detach()
+        else:
+            aff = torch.as_tensor(affine)
+        if aff.ndim != 2 or aff.shape[0] != sr + 1 or aff.shape[1] != sr + 1:
+            aff = to_affine_nd(sr, aff)
+        in_dims_rev = [max(2, int(d)) for d in img_t.shape[sr:0:-1]]
+        out_dims_rev = [int(spatial_size[i]) for i in range(sr - 1, -1, -1)]
+        aff_np = aff.to(device="cpu", dtype=torch.float64).numpy()
+        in_scale = np.asarray([2.0 / d for d in in_dims_rev], dtype=np.float64)
+        out_scale = np.asarray([d / 2.0 for d in out_dims_rev], dtype=np.float64)
+        theta_np = np.concatenate(
+            (
+                aff_np[:sr, :sr][::-1, ::-1] * (in_scale[:, None] * out_scale[None, :]),
+                (aff_np[:sr, sr][::-1] * in_scale)[:, None],
+            ),
+            axis=1,
+        )
+        theta = torch.as_tensor(theta_np, device=img_t.device, dtype=img_t.dtype).unsqueeze(0)
+        # Channel count does not affect the grid; use 1 so zero-channel inputs work.
+        grid = torch.nn.functional.affine_grid(
+            theta, [1, 1, *[int(d) for d in spatial_size]], align_corners=_align_corners
+        )
+        out = torch.nn.functional.grid_sample(
+            img_t.unsqueeze(0), grid, mode=_interp_mode, padding_mode=_padding_mode, align_corners=_align_corners
+        )[0]
+        out_val, *_ = convert_to_dst_type(out, dst=img, dtype=np.float32)
+        return out_val
 
     def __call__(
         self,
@@ -2192,6 +2367,21 @@ class Resample(Transform):
             )[0]
         out_val, *_ = convert_to_dst_type(out, dst=img, dtype=np.float32)
         return out_val
+
+
+def _is_native_resampler(resampler: Any) -> bool:
+    """Return whether ``resampler`` uses the stock :py:class:`Resample` call implementation."""
+    return isinstance(resampler, Resample) and type(resampler).__call__ is Resample.__call__
+
+
+def _is_native_affine_grid(affine_grid: Any) -> bool:
+    """Return whether ``affine_grid`` uses the stock :py:class:`AffineGrid` call implementation."""
+    return isinstance(affine_grid, AffineGrid) and type(affine_grid).__call__ is AffineGrid.__call__
+
+
+def _is_native_rand_affine_grid(rand_affine_grid: Any) -> bool:
+    """Return whether ``rand_affine_grid`` uses the stock :py:class:`RandAffineGrid` call implementation."""
+    return isinstance(rand_affine_grid, RandAffineGrid) and type(rand_affine_grid).__call__ is RandAffineGrid.__call__
 
 
 class Affine(InvertibleTransform, LazyTransform):
@@ -2355,7 +2545,24 @@ class Affine(InvertibleTransform, LazyTransform):
         lazy_ = self.lazy if lazy is None else lazy
         _mode = mode if mode is not None else self.mode
         _padding_mode = padding_mode if padding_mode is not None else self.padding_mode
-        grid, affine = self.affine_grid(spatial_size=sp_size, lazy=lazy_)
+        if lazy_:
+            grid, affine = self.affine_grid(spatial_size=sp_size, lazy=lazy_)
+            use_affine_grid = False
+        else:
+            supports = getattr(self.resampler, "_supports_affine_grid", None)
+            use_affine_grid = (
+                len(sp_size) in (2, 3)
+                and _is_native_resampler(self.resampler)
+                and _is_native_affine_grid(self.affine_grid)
+                and callable(supports)
+                and supports(_mode, _padding_mode, sp_size)
+                and callable(getattr(self.resampler, "_resample_affine", None))
+            )
+            if use_affine_grid:
+                grid = None
+                affine = self.affine_grid._get_affine(sp_size, lazy=False)
+            else:
+                grid, affine = self.affine_grid(spatial_size=sp_size, lazy=False)
 
         return affine_func(  # type: ignore
             img,
@@ -2369,6 +2576,7 @@ class Affine(InvertibleTransform, LazyTransform):
             self.image_only,
             lazy=lazy_,
             transform_info=self.get_transform_info(),
+            use_affine_grid=use_affine_grid,
         )
 
     @classmethod
@@ -2506,9 +2714,11 @@ class RandAffine(RandomizableTransform, InvertibleTransform, LazyTransform):
                 When `mode` is an integer, using numpy/cupy backends, this argument accepts
                 {'reflect', 'grid-mirror', 'constant', 'grid-constant', 'nearest', 'mirror', 'grid-wrap', 'wrap'}.
                 See also: https://docs.scipy.org/doc/scipy/reference/generated/scipy.ndimage.map_coordinates.html
-            cache_grid: whether to cache the identity sampling grid.
-                If the spatial size is not dynamically defined by input image, enabling this option could
-                accelerate the transform.
+            cache_grid: whether to cache the identity sampling grid when eager grid-based
+                resampling is used. The cache is allocated lazily on the first grid-based call;
+                when False, a new identity grid is created for each grid-based call.
+                If the spatial size is not dynamically defined by input image, enabling this option
+                could accelerate the transform.
             device: device on which the tensor will be allocated.
             lazy: a flag to indicate whether this transform should execute lazily or not.
                 Defaults to False
@@ -2535,11 +2745,12 @@ class RandAffine(RandomizableTransform, InvertibleTransform, LazyTransform):
             device=device,
             lazy=lazy,
         )
-        self.resampler = Resample(device=device)
+        self.resampler = Resample(device=device, dtype=np.float32)
 
         self.spatial_size = spatial_size
         self.cache_grid = cache_grid
-        self._cached_grid = self._init_identity_cache(lazy)
+        self._cached_grid: torch.Tensor | None = None
+        self._init_identity_cache(lazy)
         self.mode = mode
         self.padding_mode: str = padding_mode
 
@@ -2548,36 +2759,45 @@ class RandAffine(RandomizableTransform, InvertibleTransform, LazyTransform):
         self._lazy = val
         self.rand_affine_grid.lazy = val
 
-    def _init_identity_cache(self, lazy: bool):
-        """
-        Create cache of the identity grid if cache_grid=True and spatial_size is known.
-        """
-        if lazy:
-            return None
+    def _static_spatial_size(self) -> tuple[int, ...] | None:
+        """Return the configured static spatial size, or ``None`` if it is dynamic."""
         if self.spatial_size is None:
-            if self.cache_grid:
-                warnings.warn(
-                    "cache_grid=True is not compatible with the dynamic spatial_size, please specify 'spatial_size'."
-                )
             return None
-        _sp_size = ensure_tuple(self.spatial_size)
-        _ndim = len(_sp_size)
-        if _sp_size != fall_back_tuple(_sp_size, [1] * _ndim) or _sp_size != fall_back_tuple(_sp_size, [2] * _ndim):
-            # dynamic shape because it falls back to different outcomes
-            if self.cache_grid:
-                warnings.warn(
-                    "cache_grid=True is not compatible with the dynamic spatial_size "
-                    f"'spatial_size={self.spatial_size}', please specify 'spatial_size'."
-                )
+        sp_size = ensure_tuple(self.spatial_size)
+        ndim = len(sp_size)
+        if sp_size != fall_back_tuple(sp_size, [1] * ndim) or sp_size != fall_back_tuple(sp_size, [2] * ndim):
             return None
-        return create_grid(spatial_size=_sp_size, device=self.rand_affine_grid.device, backend="torch")
+        return tuple(int(d) for d in sp_size)
+
+    def _init_identity_cache(self, lazy: bool) -> None:
+        """Validate ``cache_grid`` settings; the identity-grid cache is allocated lazily."""
+        if lazy:
+            return
+        if self._static_spatial_size() is None:
+            if self.cache_grid:
+                if self.spatial_size is None:
+                    warnings.warn(
+                        "cache_grid=True is not compatible with the dynamic spatial_size, please specify 'spatial_size'."
+                    )
+                else:
+                    warnings.warn(
+                        "cache_grid=True is not compatible with the dynamic spatial_size "
+                        f"'spatial_size={self.spatial_size}', please specify 'spatial_size'."
+                    )
+        # The grid is allocated lazily in get_identity_grid() when a fallback call needs it.
 
     def get_identity_grid(self, spatial_size: Sequence[int], lazy: bool):
         """
-        Return a cached or new identity grid depends on the availability.
+        Return the cached identity grid when available, otherwise create a new grid.
+
+        The cached grid is only reused if ``cache_grid=True``, ``self.spatial_size`` is static,
+        and the requested ``spatial_size`` matches it. Per-call overrides and dynamic spatial
+        sizes always create a fresh grid, and a stale cached grid is replaced if its shape
+        no longer matches.
 
         Args:
             spatial_size: non-dynamic spatial size
+            lazy: whether to return no grid for lazy execution
         """
         if lazy:
             return None
@@ -2586,11 +2806,16 @@ class RandAffine(RandomizableTransform, InvertibleTransform, LazyTransform):
             spatial_size, [2] * ndim
         ):
             raise RuntimeError(f"spatial_size should not be dynamic, got {spatial_size}.")
-        return (
-            create_grid(spatial_size=spatial_size, device=self.rand_affine_grid.device, backend="torch")
-            if self._cached_grid is None
-            else self._cached_grid
-        )
+        sp_size = tuple(int(d) for d in spatial_size)
+        if self.cache_grid:
+            static_size = self._static_spatial_size()
+            if static_size is not None and sp_size == static_size:
+                if self._cached_grid is None or tuple(self._cached_grid.shape) != (ndim + 1, *sp_size):
+                    self._cached_grid = create_grid(
+                        spatial_size=spatial_size, device=self.rand_affine_grid.device, backend="torch"
+                    )
+                return self._cached_grid
+        return create_grid(spatial_size=spatial_size, device=self.rand_affine_grid.device, backend="torch")
 
     def set_random_state(self, seed: int | None = None, state: np.random.RandomState | None = None) -> RandAffine:
         self.rand_affine_grid.set_random_state(seed, state)
@@ -2603,6 +2828,11 @@ class RandAffine(RandomizableTransform, InvertibleTransform, LazyTransform):
             return None
         self.rand_affine_grid.randomize()
 
+    def _identity_affine(self, spatial_size: Sequence[int], device: torch.device | str | None = None) -> torch.Tensor:
+        _dtype = get_equivalent_dtype(self.rand_affine_grid.dtype or torch.float32, torch.Tensor)
+        _device = self.rand_affine_grid.device if device is None else device
+        return torch.eye(len(spatial_size) + 1, dtype=_dtype, device=_device)
+
     def __call__(
         self,
         img: torch.Tensor,
@@ -2612,6 +2842,7 @@ class RandAffine(RandomizableTransform, InvertibleTransform, LazyTransform):
         randomize: bool = True,
         grid=None,
         lazy: bool | None = None,
+        _precomputed_affine: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """
         Args:
@@ -2638,6 +2869,7 @@ class RandAffine(RandomizableTransform, InvertibleTransform, LazyTransform):
             lazy: a flag to indicate whether this transform should execute lazily or not
                 during this call. Setting this to False or True overrides the ``lazy`` flag set
                 during initialization for this call. Defaults to None.
+            _precomputed_affine: internal precomputed affine matrix shared by :py:class:`RandAffined`.
         """
         if randomize:
             self.randomize()
@@ -2650,19 +2882,62 @@ class RandAffine(RandomizableTransform, InvertibleTransform, LazyTransform):
         _padding_mode = padding_mode if padding_mode is not None else self.padding_mode
         lazy_ = self.lazy if lazy is None else lazy
         img = convert_to_tensor(img, track_meta=get_track_meta())
+        supports = getattr(self.resampler, "_supports_affine_grid", None)
+        use_fast_path = (
+            not lazy_
+            and grid is None
+            and len(sp_size) in (2, 3)
+            # RandAffineGrid builds an affine for the grid-path convention, which does not
+            # apply the align_corners scaling used by the direct affine_grid fast path.
+            and not getattr(self.resampler, "align_corners", False)
+            and _is_native_resampler(self.resampler)
+            and _is_native_rand_affine_grid(self.rand_affine_grid)
+            and callable(supports)
+            and supports(_mode, _padding_mode, sp_size)
+            and callable(getattr(self.resampler, "_resample_affine", None))
+        )
         if lazy_:
-            if self._do_transform:
+            if _precomputed_affine is not None:
+                affine = _precomputed_affine
+            elif self._do_transform:
                 if grid is None:
                     self.rand_affine_grid(sp_size, randomize=randomize, lazy=True)
                 affine = self.rand_affine_grid.get_transformation_matrix()
             else:
-                affine = convert_to_dst_type(torch.eye(len(sp_size) + 1), img, dtype=self.rand_affine_grid.dtype)[0]
+                affine = self._identity_affine(sp_size, device=getattr(img, "device", None))
+            use_affine_grid = False
+        elif use_fast_path:
+            use_affine_grid = True
+            if _precomputed_affine is not None:
+                affine = _precomputed_affine
+            elif self._do_transform:
+                affine = self.rand_affine_grid._compute_affine(sp_size, randomize=randomize, lazy=False)
+            elif do_resampling:
+                affine = self._identity_affine(sp_size, device=getattr(img, "device", None))
+            else:
+                affine = self.rand_affine_grid.get_transformation_matrix()
         else:
+            use_affine_grid = False
             if grid is None:
                 grid = self.get_identity_grid(sp_size, lazy_)
                 if self._do_transform:
                     grid = self.rand_affine_grid(grid=grid, randomize=randomize, lazy=lazy_)
-            affine = self.rand_affine_grid.get_transformation_matrix()
+            if _precomputed_affine is not None:
+                affine = _precomputed_affine
+            elif do_resampling and not self._do_transform:
+                affine = self._identity_affine(sp_size, device=getattr(img, "device", None))
+            else:
+                affine = self.rand_affine_grid.get_transformation_matrix()
+        resampler_dtype = None
+        if (
+            not use_affine_grid
+            and _is_native_resampler(self.resampler)
+            and getattr(self.resampler, "dtype", None) == np.float32
+        ):
+            # Preserve the original float64 grid-resampling precision for fallback paths. An
+            # explicitly assigned np.float32 cannot be distinguished from the default and is
+            # also raised to float64; assign a different dtype such as np.float64 to opt out.
+            resampler_dtype = np.float64
         return affine_func(  # type: ignore
             img,
             affine,
@@ -2675,6 +2950,8 @@ class RandAffine(RandomizableTransform, InvertibleTransform, LazyTransform):
             True,
             lazy=lazy_,
             transform_info=self.get_transform_info(),
+            use_affine_grid=use_affine_grid,
+            resampler_dtype=resampler_dtype,
         )
 
     def inverse(self, data: torch.Tensor) -> torch.Tensor:
@@ -2694,7 +2971,15 @@ class RandAffine(RandomizableTransform, InvertibleTransform, LazyTransform):
         grid, _ = affine_grid(orig_size)
 
         # Apply inverse transform
-        out = self.resampler(data, grid, mode, padding_mode)
+        resampler_dtype = (
+            np.float64
+            if _is_native_resampler(self.resampler) and getattr(self.resampler, "dtype", None) == np.float32
+            else None
+        )
+        if resampler_dtype is None:
+            out = self.resampler(data, grid, mode, padding_mode)
+        else:
+            out = self.resampler(data, grid, mode, padding_mode, dtype=resampler_dtype)
         if not isinstance(out, MetaTensor):
             out = MetaTensor(out)
         out.meta = data.meta  # type: ignore

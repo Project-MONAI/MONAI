@@ -58,6 +58,8 @@ from monai.transforms.spatial.array import (
     Spacing,
     SpatialResample,
     Zoom,
+    _is_native_rand_affine_grid,
+    _is_native_resampler,
 )
 from monai.transforms.traits import MultiSampleTrait
 from monai.transforms.transform import LazyTransform, MapTransform, RandomizableTransform
@@ -1108,9 +1110,11 @@ class RandAffined(RandomizableTransform, MapTransform, InvertibleTransform, Lazy
                 {'reflect', 'grid-mirror', 'constant', 'grid-constant', 'nearest', 'mirror', 'grid-wrap', 'wrap'}.
                 See also: https://docs.scipy.org/doc/scipy/reference/generated/scipy.ndimage.map_coordinates.html
                 It also can be a sequence, each element corresponds to a key in ``keys``.
-            cache_grid: whether to cache the identity sampling grid.
-                If the spatial size is not dynamically defined by input image, enabling this option could
-                accelerate the transform.
+            cache_grid: whether to cache the identity sampling grid when eager grid-based
+                resampling is used. The cache is allocated lazily on the first grid-based call;
+                when False, a new identity grid is created for each grid-based call.
+                If the spatial size is not dynamically defined by input image, enabling this option
+                could accelerate the transform.
             device: device on which the tensor will be allocated.
             allow_missing_keys: don't raise exception if key is missing.
             lazy: a flag to indicate whether this transform should execute lazily or not.
@@ -1186,18 +1190,67 @@ class RandAffined(RandomizableTransform, MapTransform, InvertibleTransform, Lazy
         sp_size = fall_back_tuple(self.rand_affine.spatial_size, spatial_size)
         # change image size or do random transform
         do_resampling = self._do_transform or (sp_size != ensure_tuple(spatial_size))
-        # converting affine to tensor because the resampler currently only support torch backend
+        native_rand_affine = type(self.rand_affine).__call__ is RandAffine.__call__
+        supports = getattr(self.rand_affine.resampler, "_supports_affine_grid", None)
+        use_affine_grid = (
+            not lazy_
+            and do_resampling
+            and len(sp_size) in (2, 3)
+            # RandAffineGrid builds an affine for the grid-path convention, which does not
+            # apply the align_corners scaling used by the direct affine_grid fast path.
+            and not getattr(self.rand_affine.resampler, "align_corners", False)
+            and _is_native_resampler(self.rand_affine.resampler)
+            and _is_native_rand_affine_grid(self.rand_affine.rand_affine_grid)
+            and native_rand_affine
+            and callable(supports)
+            and callable(getattr(self.rand_affine.resampler, "_resample_affine", None))
+            and all(supports(m, p, sp_size) for m, p in zip(self.mode, self.padding_mode))
+        )
         grid = None
-        if do_resampling:  # need to prepare grid
-            grid = self.rand_affine.get_identity_grid(sp_size, lazy=lazy_)
-            if self._do_transform:  # add some random factors
-                grid = self.rand_affine.rand_affine_grid(sp_size, grid=grid, lazy=lazy_)
-        grid = 0 if grid is None else grid  # always provide a grid to self.rand_affine
+        affine = None
+        if use_affine_grid:
+            if self._do_transform:
+                affine = self.rand_affine.rand_affine_grid._compute_affine(sp_size, randomize=True, lazy=False)
+            else:
+                affine = self.rand_affine._identity_affine(sp_size, device=getattr(item, "device", None))
+        else:
+            # converting affine to tensor because the resampler currently only support torch backend
+            if do_resampling:  # need to prepare grid
+                grid = self.rand_affine.get_identity_grid(sp_size, lazy=lazy_)
+                if self._do_transform:  # add some random factors
+                    grid = self.rand_affine.rand_affine_grid(sp_size, grid=grid, lazy=lazy_)
+                    affine = self.rand_affine.rand_affine_grid.get_transformation_matrix()
+                else:
+                    affine = self.rand_affine._identity_affine(sp_size, device=getattr(item, "device", None))
+            grid = 0 if grid is None else grid  # always provide a grid to self.rand_affine
 
         for key, mode, padding_mode in self.key_iterator(d, self.mode, self.padding_mode):
             # do the transform
             if do_resampling:
-                d[key] = self.rand_affine(d[key], None, mode, padding_mode, True, grid, lazy=lazy_)  # type: ignore
+                if use_affine_grid:
+                    d[key] = self.rand_affine(
+                        d[key],  # type: ignore
+                        sp_size,
+                        mode,
+                        padding_mode,
+                        True,
+                        None,
+                        lazy=lazy_,
+                        _precomputed_affine=affine,
+                    )
+                elif native_rand_affine:
+                    d[key] = self.rand_affine(
+                        d[key],  # type: ignore
+                        sp_size if not lazy_ else None,
+                        mode,
+                        padding_mode,
+                        True,
+                        grid,
+                        lazy=lazy_,
+                        _precomputed_affine=affine,
+                    )
+                else:
+                    d[key] = self.rand_affine(d[key], None, mode, padding_mode, True, grid, lazy=lazy_)  # type: ignore
             else:
                 d[key] = convert_to_tensor(d[key], track_meta=get_track_meta(), dtype=torch.float32)
             self._do_transform = do_resampling  # TODO: unify self._do_transform and do_resampling

@@ -23,7 +23,7 @@ import numpy as np
 import torch
 
 import monai
-from monai.config import USE_COMPILED
+from monai.config import USE_COMPILED, DtypeLike
 from monai.config.type_definitions import NdarrayOrTensor
 from monai.data.box_utils import get_boxmode
 from monai.data.meta_obj import get_track_meta
@@ -644,7 +644,19 @@ def rotate90(img, axes, k, lazy, transform_info):
 
 
 def affine_func(
-    img, affine, grid, resampler, sp_size, mode, padding_mode, do_resampling, image_only, lazy, transform_info
+    img,
+    affine,
+    grid,
+    resampler,
+    sp_size,
+    mode,
+    padding_mode,
+    do_resampling,
+    image_only,
+    lazy,
+    transform_info,
+    use_affine_grid: bool = False,
+    resampler_dtype: DtypeLike = None,
 ):
     """
     Functional implementation of affine.
@@ -675,12 +687,16 @@ def affine_func(
         image_only: if True return only the image volume, otherwise return (image, affine).
         lazy: a flag that indicates whether the operation should be performed lazily or not
         transform_info: a dictionary with the relevant information pertaining to an applied transform.
+        use_affine_grid: whether to use the direct ``affine_grid`` + ``grid_sample`` fast path
+            for eager resampling when the resampler supports it. Defaults to False.
+        resampler_dtype: optional per-call resampling dtype override.
 
     """
 
     # resampler should carry the align_corners and type info
     img_size = img.peek_pending_shape() if isinstance(img, MetaTensor) else img.shape[1:]
     rank = img.peek_pending_rank() if isinstance(img, MetaTensor) else torch.tensor(3.0, dtype=torch.double)
+    raw_affine = affine
     extra_info = {
         "affine": affine,
         "mode": mode,
@@ -703,7 +719,19 @@ def affine_func(
         out = out.copy_meta_from(meta_info) if isinstance(out, MetaTensor) else meta_info
         return out if image_only else (out, affine)
     if do_resampling:
-        out = resampler(img=img, grid=grid, mode=mode, padding_mode=padding_mode)
+        if use_affine_grid:
+            out = resampler._resample_affine(
+                img=img,
+                affine=raw_affine,
+                spatial_size=sp_size,
+                mode=mode,
+                padding_mode=padding_mode,
+                dtype=resampler_dtype,
+            )
+        elif resampler_dtype is not None:
+            out = resampler(img=img, grid=grid, mode=mode, padding_mode=padding_mode, dtype=resampler_dtype)
+        else:
+            out = resampler(img=img, grid=grid, mode=mode, padding_mode=padding_mode)
         out = _maybe_new_metatensor(out)
     else:
         out = _maybe_new_metatensor(img, dtype=torch.float32, device=resampler.device)

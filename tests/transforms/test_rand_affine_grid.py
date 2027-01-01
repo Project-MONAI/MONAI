@@ -207,6 +207,67 @@ class TestRandAffineGrid(unittest.TestCase):
             self.assertEqual(result.device, input_data[device])
         assert_allclose(result, expected_val, type_test=False, rtol=_rtol, atol=1e-4)
 
+    @parameterized.expand(
+        [
+            ((8, 9), dict(rotate_range=(0.3,), translate_range=(2, 1), scale_range=(0.1, 0.2)), True),
+            ((8, 9), dict(rotate_range=(0.3,), translate_range=(2, 1), scale_range=(0.1, 0.2)), False),
+            (
+                (5, 6, 7),
+                dict(
+                    rotate_range=(0.2, 0.1, 0.3),
+                    shear_range=(0.1, 0.2, 0.1, 0.2, 0.1, 0.2),
+                    translate_range=(1, 2, 3),
+                    scale_range=(0.1, 0.2, 0.15),
+                ),
+                True,
+            ),
+            (
+                (5, 6, 7),
+                dict(rotate_range=(0.2, 0.1, 0.3), translate_range=(1, 2, 3), scale_range=(0.1, 0.2, 0.15)),
+                False,
+            ),
+        ]
+    )
+    def test_compute_affine_matches_call(self, spatial_size, kwargs, randomize):
+        g_call = RandAffineGrid(**kwargs).set_random_state(123)
+        g_affine = RandAffineGrid(**kwargs).set_random_state(123)
+        if not randomize:
+            g_call.randomize()
+            g_affine.randomize()
+        grid = torch.zeros((len(spatial_size) + 1, *spatial_size))
+        g_call(spatial_size, grid=grid, randomize=randomize)
+        g_affine._compute_affine(spatial_size, randomize=randomize)
+        assert_allclose(g_call.affine, g_affine.affine)
+        self.assertEqual(g_call.affine.device, g_affine.affine.device)
+        self.assertEqual(g_call.affine.dtype, g_affine.affine.dtype)
+        state_call = g_call.R.get_state()
+        state_affine = g_affine.R.get_state()
+        self.assertTrue(np.array_equal(state_call[1], state_affine[1]))
+        self.assertEqual(state_call[2:], state_affine[2:])
+
+    def test_compute_affine_lazy(self):
+        g_call = RandAffineGrid(rotate_range=(0.2, 0.1), translate_range=(1, 2)).set_random_state(11)
+        g_affine = RandAffineGrid(rotate_range=(0.2, 0.1), translate_range=(1, 2)).set_random_state(11)
+        g_call(spatial_size=(5, 6), lazy=True)
+        g_affine._compute_affine(spatial_size=(5, 6), lazy=True)
+        assert_allclose(g_call.affine, g_affine.affine)
+        self.assertIsNone(g_call(spatial_size=(5, 6), lazy=True))
+        self.assertIsNotNone(g_affine._compute_affine(spatial_size=(5, 6), lazy=True))
+
+    def test_compute_affine_cuda_device_matches_call(self):
+        if not torch.cuda.is_available():
+            self.skipTest("requires CUDA")
+        for device in (None, "cpu", "cuda"):
+            g_call = RandAffineGrid(rotate_range=(0.2, 0.1), translate_range=(1, 2), device=device).set_random_state(11)
+            g_affine = RandAffineGrid(rotate_range=(0.2, 0.1), translate_range=(1, 2), device=device).set_random_state(
+                11
+            )
+            g_call(spatial_size=(5, 6))
+            g_affine._compute_affine(spatial_size=(5, 6))
+            assert_allclose(g_call.affine, g_affine.affine)
+            self.assertEqual(g_call.affine.device, g_affine.affine.device)
+            self.assertEqual(g_call.affine.dtype, g_affine.affine.dtype)
+
 
 if __name__ == "__main__":
     unittest.main()

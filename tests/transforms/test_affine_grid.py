@@ -147,6 +147,52 @@ class TestAffineGrid(unittest.TestCase):
             self.assertEqual(result.device, input_data[device])
         assert_allclose(result, expected_val, type_test=False, rtol=_rtol)
 
+    @parameterized.expand(
+        [
+            ((8, 9), False, np.float32),
+            ((8, 9), True, np.float32),
+            ((8, 9), False, None),
+            ((5, 6, 7), False, np.float32),
+            ((5, 6, 7), True, np.float64),
+        ]
+    )
+    def test_get_affine_matches_call(self, spatial_size, align_corners, dtype):
+        g = AffineGrid(
+            rotate_params=(0.2, -0.1, 0.15)[: len(spatial_size)],
+            translate_params=(1.2, -0.7, 0.4)[: len(spatial_size)],
+            scale_params=(1.05, 0.95, 1.02)[: len(spatial_size)],
+            dtype=dtype,
+            align_corners=align_corners,
+        )
+        _, affine = g(spatial_size=spatial_size)
+        affine_no_grid = g._get_affine(spatial_size)
+        assert_allclose(affine_no_grid, affine)
+        self.assertEqual(affine_no_grid.device, affine.device)
+        self.assertEqual(affine_no_grid.dtype, affine.dtype)
+
+        _, affine_lazy = g(spatial_size=spatial_size, lazy=True)
+        assert_allclose(g._get_affine(spatial_size, lazy=True), affine_lazy)
+
+    def test_get_affine_requires_spatial_size(self):
+        with self.assertRaises(ValueError):
+            AffineGrid()._get_affine(None)
+
+    @unittest.skipUnless(torch.cuda.is_available(), "requires CUDA")
+    def test_get_affine_device_matches_call(self):
+        affine = torch.eye(3, device="cuda")
+        for device in (None, "cpu", "cuda"):
+            g = AffineGrid(affine=affine, device=device, dtype=np.float32)
+            _, expected = g(spatial_size=(4, 4))
+            actual = g._get_affine((4, 4))
+            self.assertEqual(actual.device, expected.device)
+            assert_allclose(actual, expected)
+
+            _, expected_lazy = g(spatial_size=(4, 4), lazy=True)
+            actual_lazy = g._get_affine((4, 4), lazy=True)
+            if isinstance(expected_lazy, torch.Tensor):
+                self.assertEqual(actual_lazy.device, expected_lazy.device)
+            assert_allclose(actual_lazy, expected_lazy)
+
 
 if __name__ == "__main__":
     unittest.main()
