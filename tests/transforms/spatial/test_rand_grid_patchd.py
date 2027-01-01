@@ -115,7 +115,7 @@ class TestRandGridPatchd(unittest.TestCase):
         splitter = RandGridPatchd(
             keys=["image", "low_res", "label"],
             patch_size=(2, 2),
-            max_offset=1,
+            max_offset=0,  # a fixed offset, so that only the order can change the locations
             num_patches=num_patches,
             sort_fn="random",
         )
