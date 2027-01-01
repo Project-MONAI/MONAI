@@ -169,5 +169,9 @@ class PatchAdversarialLoss(_Loss):
             forward = self.loss_fct(input, target)
         elif self.criterion == AdversarialCriterions.HINGE:
             minval = torch.min(input - 1, self.get_zero_tensor(input))
-            forward = -torch.mean(minval)
+            forward = -minval
+            if self.reduction == LossReduction.MEAN:
+                forward = torch.mean(forward)
+            elif self.reduction == LossReduction.SUM:
+                forward = torch.sum(forward)
         return forward
